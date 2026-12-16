@@ -1,0 +1,214 @@
+import 'dart:math';
+
+import 'package:flutter/widgets.dart';
+
+import 'model.dart';
+
+class Body {
+  Body(this.orb, this.pos, this.r);
+  Orb orb;
+  Offset pos;
+  Offset vel = Offset.zero;
+  double r;
+}
+
+/// A finished orb on its way from the bucket to its place in the sky.
+class Flight {
+  Flight(this.orb, this.from, this.r);
+  final Orb orb;
+  final Offset from;
+  final double r;
+  double t = 0;
+}
+
+/// Circle physics inside a bucket shaped like an upside-down cut cone.
+class BucketWorld extends ChangeNotifier {
+  Size size = Size.zero;
+  final List<Body> bodies = [];
+  final List<Flight> flights = [];
+  List<Orb> stars = const [];
+
+  /// Gravity direction, 1 = normal. Updated by the phone's tilt.
+  Offset gravity = const Offset(0, 1);
+  double time = 0;
+
+  Body? dragged;
+  Offset dragTarget = Offset.zero;
+
+  /// Orb picked by a shake.
+  String? chosenId;
+
+  final _random = Random();
+  static const _step = 1 / 120;
+  double _left = 0;
+
+  double get cx => size.width / 2;
+  double get top => size.height * 0.46;
+  double get bottom => size.height * 0.80;
+  double get topHalf => min(size.width * 0.40, 230);
+  double get bottomHalf => topHalf * 0.68;
+
+  void layout(Size s) {
+    if (s == size) return;
+    size = s;
+    _resize();
+  }
+
+  void sync(List<Orb> inBucket, List<Orb> inSky) {
+    final live = {for (final o in inBucket) o.id: o};
+    final done = {for (final o in inSky) o.id: o};
+    bodies.removeWhere((b) {
+      final now = live[b.orb.id];
+      if (now != null) {
+        b.orb = now;
+        return false;
+      }
+      final star = done[b.orb.id];
+      if (star != null) flights.add(Flight(star, b.pos, b.r));
+      if (identical(dragged, b)) dragged = null;
+      return true;
+    });
+    flights.removeWhere((f) => !done.containsKey(f.orb.id));
+    final known = {for (final b in bodies) b.orb.id};
+    var drop = 0;
+    for (final o in inBucket) {
+      if (known.contains(o.id)) continue;
+      final x = cx + (_random.nextDouble() - 0.5) * topHalf;
+      bodies.add(Body(o, Offset(x, -50.0 - 70 * drop++), 30));
+    }
+    stars = inSky;
+    _resize();
+    notifyListeners();
+  }
+
+  /// Shrinks orbs as the bucket fills, so everything always fits.
+  void _resize() {
+    if (size == Size.zero || bodies.isEmpty) return;
+    final area = (topHalf + bottomHalf) * (bottom - top);
+    final base = sqrt(area * 0.45 / (pi * bodies.length)).clamp(9.0, 38.0);
+    for (final b in bodies) {
+      b.r = base * (b.orb.attachments.isEmpty ? 0.9 : 1.05);
+    }
+  }
+
+  Body? hit(Offset p) {
+    Body? best;
+    var bestDistance = double.infinity;
+    for (final b in bodies) {
+      final d = (b.pos - p).distance;
+      if (d < max(b.r, 24) && d < bestDistance) {
+        best = b;
+        bestDistance = d;
+      }
+    }
+    return best;
+  }
+
+  Orb? hitStar(Offset p) {
+    for (final s in stars) {
+      if ((starPosition(s) - p).distance < 24) return s;
+    }
+    return null;
+  }
+
+  /// Stable for an orb, so a star never moves between launches.
+  Offset starPosition(Orb o) {
+    var h = 7;
+    for (final c in o.id.codeUnits) {
+      h = (h * 31 + c) & 0x3fffffff;
+    }
+    final u = (h % 997) / 997;
+    final v = (h ~/ 997 % 991) / 991;
+    return Offset(
+      size.width * (0.08 + 0.84 * u),
+      size.height * (0.16 + 0.13 * v),
+    );
+  }
+
+  void toss(String id) {
+    chosenId = id;
+    for (final b in bodies) {
+      b.vel += b.orb.id == id
+          ? Offset((cx - b.pos.dx) * 1.5, -950)
+          : Offset((_random.nextDouble() - 0.5) * 500, -280);
+    }
+  }
+
+  void tick(double dt) {
+    if (size == Size.zero) return;
+    final frame = min(dt, 1 / 30);
+    time += frame;
+    _left += frame;
+    while (_left >= _step) {
+      _left -= _step;
+      _advance();
+    }
+    for (final f in flights) {
+      f.t += frame / 1.3;
+    }
+    flights.removeWhere((f) => f.t >= 1);
+    notifyListeners();
+  }
+
+  void _advance() {
+    for (final b in bodies) {
+      if (identical(b, dragged)) {
+        b.vel = (dragTarget - b.pos) * 14;
+      } else {
+        b.vel = (b.vel + gravity * (1500 * _step)) * 0.997;
+      }
+      b.pos += b.vel * _step;
+    }
+    for (var pass = 0; pass < 3; pass++) {
+      for (var i = 0; i < bodies.length; i++) {
+        for (var j = i + 1; j < bodies.length; j++) {
+          _collide(bodies[i], bodies[j]);
+        }
+      }
+      for (final b in bodies) {
+        _contain(b);
+      }
+    }
+  }
+
+  void _collide(Body a, Body b) {
+    final delta = b.pos - a.pos;
+    final reach = a.r + b.r;
+    final d2 = delta.distanceSquared;
+    if (d2 >= reach * reach) return;
+    final d = sqrt(d2);
+    final n = d < 0.001 ? const Offset(0, -1) : delta / d;
+    final push = n * ((reach - d) / 2);
+    a.pos -= push;
+    b.pos += push;
+    final rel = b.vel - a.vel;
+    final speed = rel.dx * n.dx + rel.dy * n.dy;
+    if (speed < 0) {
+      final impulse = n * (speed * 0.5 * (speed < -60 ? 1.3 : 1));
+      a.vel += impulse;
+      b.vel -= impulse;
+    }
+  }
+
+  void _contain(Body b) {
+    final slope = Offset(topHalf - bottomHalf, bottom - top);
+    final d = slope / slope.distance;
+    _plane(b, Offset(cx - topHalf, top), Offset(d.dy, -d.dx));
+    _plane(b, Offset(cx + topHalf, top), Offset(-d.dy, -d.dx));
+    _plane(b, Offset(cx, bottom), const Offset(0, -1));
+    // Only a ceiling for orbs going up; new ones fall in through it.
+    if (b.vel.dy < 0) {
+      _plane(b, Offset(cx, size.height * 0.1), const Offset(0, 1));
+    }
+  }
+
+  void _plane(Body b, Offset point, Offset n) {
+    final rel = b.pos - point;
+    final depth = b.r - (rel.dx * n.dx + rel.dy * n.dy);
+    if (depth <= 0) return;
+    b.pos += n * depth;
+    final speed = b.vel.dx * n.dx + b.vel.dy * n.dy;
+    if (speed < 0) b.vel -= n * (speed * (speed < -60 ? 1.35 : 1));
+    b.vel *= 0.995;
+  }
+}
