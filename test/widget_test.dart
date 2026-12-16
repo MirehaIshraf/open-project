@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:open_project/main.dart';
 import 'package:open_project/model.dart';
+import 'package:open_project/notifier.dart';
 import 'package:open_project/world.dart';
 
 Orb orb(String id, {String title = 'Orb', DateTime? touched}) => Orb(
@@ -91,6 +92,101 @@ void main() {
       }
     });
   }
+
+  test('upside down, balls leave the bucket but come back', () {
+    final world = BucketWorld()
+      ..layout(const Size(400, 850))
+      ..sync([for (var i = 0; i < 14; i++) orb('$i')], []);
+    void run(int frames) {
+      for (var i = 0; i < frames; i++) {
+        world.tick(1 / 60);
+      }
+    }
+
+    run(300);
+    world.gravity = const Offset(0, -1);
+    run(300);
+    for (final b in world.bodies) {
+      expect(b.pos.dy, inInclusiveRange(0, world.top));
+      expect(b.pos.dx, inInclusiveRange(0, 400));
+    }
+    world.gravity = const Offset(0, 1);
+    run(400);
+    for (final b in world.bodies) {
+      expect(b.pos.dy, inInclusiveRange(world.top - b.r, world.bottom));
+    }
+  });
+
+  test('only one orb is the heart', () {
+    final store = MemoryStore(dir)
+      ..put(orb('a').copyWith(isHeart: true))
+      ..put(orb('b').copyWith(isHeart: true));
+    expect([for (final o in store.inBucket) o.isHeart], [false, true]);
+  });
+
+  group('alerts', () {
+    final now = DateTime(2026, 12, 16, 9, 30); // A Wednesday.
+
+    test('a one-time alarm rings once, never in the past', () {
+      Orb at(int hour) => orb('a').copyWith(
+        reminder: () => Reminder(hour: hour, minute: 0, date: now),
+      );
+      final alert = planAlerts([at(10)], now).single;
+      expect(alert.when, DateTime(2026, 12, 16, 10));
+      expect(alert.repeat, Repeat.never);
+      expect(planAlerts([at(9)], now), isEmpty);
+    });
+
+    test('chosen days repeat weekly, all days repeat daily', () {
+      List<Alert> on(Set<int> days) => planAlerts([
+        orb(
+          'a',
+        ).copyWith(reminder: () => Reminder(hour: 9, minute: 0, days: days)),
+      ], now);
+      final weekly = on({3, 5});
+      expect(
+        {for (final a in weekly) a.when},
+        {DateTime(2026, 12, 23, 9), DateTime(2026, 12, 18, 9)},
+      );
+      expect(weekly.every((a) => a.repeat == Repeat.weekly), isTrue);
+      final daily = on({1, 2, 3, 4, 5, 6, 7}).single;
+      expect(daily.when, DateTime(2026, 12, 17, 9));
+      expect(daily.repeat, Repeat.daily);
+    });
+
+    test('one quote a day in waking hours, at a time that stays put', () {
+      final orbs = [
+        orb('a').copyWith(quotes: ['Keep going', 'Breathe']),
+      ];
+      final plan = planAlerts(orbs, now);
+      expect(plan, hasLength(14));
+      for (final a in plan) {
+        expect(a.when.hour, inInclusiveRange(10, 19));
+      }
+      final later = planAlerts(orbs, now.add(const Duration(minutes: 5)));
+      expect([for (final a in later) a.when], [for (final a in plan) a.when]);
+    });
+  });
+
+  test('quotes and alarms survive a restart', () async {
+    final store = BucketStore(dir);
+    await store.load();
+    store.put(
+      orb('a').copyWith(
+        quotes: ['Go'],
+        isHeart: true,
+        reminder: () => const Reminder(hour: 7, minute: 5, days: {1, 4}),
+      ),
+    );
+    await store.flushed();
+    final again = BucketStore(dir);
+    await again.load();
+    final o = again.inBucket.single;
+    expect(o.quotes, ['Go']);
+    expect(o.isHeart, isTrue);
+    expect(o.reminder!.days, {1, 4});
+    expect(o.reminder!.minute, 5);
+  });
 
   testWidgets('add, open, then hold to finish and undo', (tester) async {
     tester.view.physicalSize = const Size(400, 850);

@@ -10,6 +10,13 @@ class Body {
   Offset pos;
   Offset vel = Offset.zero;
   double r;
+
+  /// How flat the ball is right now, and along which direction.
+  double squash = 0;
+  Offset squashAxis = const Offset(0, 1);
+
+  /// Keeps blinks and breathing out of step with the other balls.
+  final double seed = Random().nextDouble() * 10;
 }
 
 /// A finished orb on its way from the bucket to its place in the sky.
@@ -31,6 +38,12 @@ class BucketWorld extends ChangeNotifier {
   /// Gravity direction, 1 = normal. Updated by the phone's tilt.
   Offset gravity = const Offset(0, 1);
   double time = 0;
+
+  /// Faces turn to stay upright in the real world.
+  double faceAngle = 0;
+
+  /// Told about hard knocks, for a little vibration.
+  void Function(double speed)? onKnock;
 
   Body? dragged;
   Offset dragTarget = Offset.zero;
@@ -85,7 +98,7 @@ class BucketWorld extends ChangeNotifier {
   void _resize() {
     if (size == Size.zero || bodies.isEmpty) return;
     final area = (topHalf + bottomHalf) * (bottom - top);
-    final base = sqrt(area * 0.45 / (pi * bodies.length)).clamp(9.0, 38.0);
+    final base = sqrt(area * 0.5 / (pi * bodies.length)).clamp(9.0, 46.0);
     for (final b in bodies) {
       b.r = base * (b.orb.attachments.isEmpty ? 0.9 : 1.05);
     }
@@ -138,10 +151,19 @@ class BucketWorld extends ChangeNotifier {
     if (size == Size.zero) return;
     final frame = min(dt, 1 / 30);
     time += frame;
+    if (gravity.distance > 0.3) {
+      final target = atan2(-gravity.dx, gravity.dy);
+      var turn = (target - faceAngle) % (2 * pi);
+      if (turn > pi) turn -= 2 * pi;
+      faceAngle += turn * min(1, frame * 7);
+    }
     _left += frame;
     while (_left >= _step) {
       _left -= _step;
       _advance();
+    }
+    for (final b in bodies) {
+      b.squash *= exp(-frame * 9);
     }
     for (final f in flights) {
       f.t += frame / 1.3;
@@ -159,7 +181,7 @@ class BucketWorld extends ChangeNotifier {
       }
       b.pos += b.vel * _step;
     }
-    for (var pass = 0; pass < 3; pass++) {
+    for (var pass = 0; pass < 5; pass++) {
       for (var i = 0; i < bodies.length; i++) {
         for (var j = i + 1; j < bodies.length; j++) {
           _collide(bodies[i], bodies[j]);
@@ -184,7 +206,9 @@ class BucketWorld extends ChangeNotifier {
     final rel = b.vel - a.vel;
     final speed = rel.dx * n.dx + rel.dy * n.dy;
     if (speed < 0) {
-      final impulse = n * (speed * 0.5 * (speed < -60 ? 1.3 : 1));
+      final impulse = n * (speed * 0.5 * (speed < -60 ? 1.45 : 1));
+      _knock(a, -speed, n);
+      _knock(b, -speed, n);
       a.vel += impulse;
       b.vel -= impulse;
     }
@@ -196,10 +220,23 @@ class BucketWorld extends ChangeNotifier {
     _plane(b, Offset(cx - topHalf, top), Offset(d.dy, -d.dx));
     _plane(b, Offset(cx + topHalf, top), Offset(-d.dy, -d.dx));
     _plane(b, Offset(cx, bottom), const Offset(0, -1));
-    // Only a ceiling for orbs going up; new ones fall in through it.
-    if (b.vel.dy < 0) {
+    // Held upside down, balls leave the bucket but never the screen.
+    _plane(b, const Offset(2, 0), const Offset(1, 0));
+    _plane(b, Offset(size.width - 2, 0), const Offset(-1, 0));
+    // Only a ceiling for balls going up; new ones fall in through it.
+    if (b.vel.dy < 0 || gravity.dy < 0) {
       _plane(b, Offset(cx, size.height * 0.1), const Offset(0, 1));
     }
+  }
+
+  void _knock(Body b, double speed, Offset axis) {
+    if (speed < 120) return;
+    final squash = min(0.24, speed / 3200);
+    if (squash > b.squash) {
+      b.squash = squash;
+      b.squashAxis = axis;
+    }
+    if (speed > 420) onKnock?.call(speed);
   }
 
   void _plane(Body b, Offset point, Offset n) {
@@ -208,7 +245,10 @@ class BucketWorld extends ChangeNotifier {
     if (depth <= 0) return;
     b.pos += n * depth;
     final speed = b.vel.dx * n.dx + b.vel.dy * n.dy;
-    if (speed < 0) b.vel -= n * (speed * (speed < -60 ? 1.35 : 1));
+    if (speed < 0) {
+      b.vel -= n * (speed * (speed < -60 ? 1.4 : 1));
+      _knock(b, -speed, n);
+    }
     b.vel *= 0.995;
   }
 }

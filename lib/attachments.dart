@@ -12,12 +12,12 @@ class AttachmentTile extends StatelessWidget {
     super.key,
     required this.attachment,
     required this.path,
-    required this.onRemove,
+    this.onRemove,
   });
 
   final Attachment attachment;
   final String path;
-  final VoidCallback onRemove;
+  final VoidCallback? onRemove;
 
   void _view(BuildContext context) {
     Navigator.of(context).push(
@@ -47,11 +47,13 @@ class AttachmentTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final remove = IconButton(
-      tooltip: 'Remove ${attachment.name}',
-      icon: const Icon(Icons.close_rounded, size: 20),
-      onPressed: onRemove,
-    );
+    final remove = onRemove == null
+        ? const SizedBox(width: 12)
+        : IconButton(
+            tooltip: 'Remove ${attachment.name}',
+            icon: const Icon(Icons.close_rounded, size: 20),
+            onPressed: onRemove,
+          );
     final Widget content;
     if (attachment.kind == AttachmentKind.audio) {
       content = Row(

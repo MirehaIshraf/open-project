@@ -5,9 +5,9 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 
 enum OrbKind {
-  plan('Plan', Color(0xFFFF8A7A), Icons.flag_rounded),
-  work('Work', Color(0xFF6FC3FF), Icons.bolt_rounded),
-  idea('Idea', Color(0xFFFFD36E), Icons.lightbulb_rounded);
+  plan('Plan', Color(0xFFFF8B94), Icons.flag_rounded),
+  work('Work', Color(0xFF86B6FF), Icons.bolt_rounded),
+  idea('Idea', Color(0xFFFFD98A), Icons.lightbulb_rounded);
 
   const OrbKind(this.label, this.color, this.icon);
   final String label;
@@ -45,6 +45,53 @@ class Attachment {
   );
 }
 
+/// An alarm on an orb: once on [date], or every week on [days] (1 = Monday).
+class Reminder {
+  const Reminder({
+    required this.hour,
+    required this.minute,
+    this.days = const {},
+    this.date,
+  });
+
+  final int hour;
+  final int minute;
+  final Set<int> days;
+  final DateTime? date;
+
+  bool get repeats => days.isNotEmpty;
+
+  DateTime on(DateTime day) =>
+      DateTime(day.year, day.month, day.day, hour, minute);
+
+  /// The next time it rings, or null when a one-time alarm has passed.
+  DateTime? nextAfter(DateTime now) {
+    if (!repeats) {
+      final at = on(date ?? now);
+      return at.isAfter(now) ? at : null;
+    }
+    for (var i = 0; i <= 7; i++) {
+      final at = on(DateTime(now.year, now.month, now.day + i));
+      if (days.contains(at.weekday) && at.isAfter(now)) return at;
+    }
+    return null;
+  }
+
+  Map<String, dynamic> toJson() => {
+    'hour': hour,
+    'minute': minute,
+    'days': days.toList()..sort(),
+    if (date != null) 'date': date!.toIso8601String(),
+  };
+
+  factory Reminder.fromJson(Map<String, dynamic> j) => Reminder(
+    hour: j['hour'] as int,
+    minute: j['minute'] as int,
+    days: {for (final d in j['days'] as List) d as int},
+    date: j['date'] == null ? null : DateTime.parse(j['date'] as String),
+  );
+}
+
 /// One thing in the bucket. When [doneAt] is set it is a star in the sky.
 class Orb {
   const Orb({
@@ -53,6 +100,9 @@ class Orb {
     this.note = '',
     required this.kind,
     this.attachments = const [],
+    this.quotes = const [],
+    this.reminder,
+    this.isHeart = false,
     required this.createdAt,
     required this.touchedAt,
     this.doneAt,
@@ -63,6 +113,13 @@ class Orb {
   final String note;
   final OrbKind kind;
   final List<Attachment> attachments;
+
+  /// Words for the future self; they come back as flashcards.
+  final List<String> quotes;
+  final Reminder? reminder;
+
+  /// The one plan that matters most. It beats.
+  final bool isHeart;
   final DateTime createdAt;
   final DateTime touchedAt;
   final DateTime? doneAt;
@@ -80,6 +137,9 @@ class Orb {
     String? note,
     OrbKind? kind,
     List<Attachment>? attachments,
+    List<String>? quotes,
+    Reminder? Function()? reminder,
+    bool? isHeart,
     DateTime? touchedAt,
     DateTime? doneAt,
     bool clearDone = false,
@@ -89,6 +149,9 @@ class Orb {
     note: note ?? this.note,
     kind: kind ?? this.kind,
     attachments: attachments ?? this.attachments,
+    quotes: quotes ?? this.quotes,
+    reminder: reminder == null ? this.reminder : reminder(),
+    isHeart: isHeart ?? this.isHeart,
     createdAt: createdAt,
     touchedAt: touchedAt ?? this.touchedAt,
     doneAt: clearDone ? null : doneAt ?? this.doneAt,
@@ -100,6 +163,9 @@ class Orb {
     'note': note,
     'kind': kind.name,
     'attachments': [for (final a in attachments) a.toJson()],
+    'quotes': quotes,
+    if (reminder != null) 'reminder': reminder!.toJson(),
+    'isHeart': isHeart,
     'createdAt': createdAt.toIso8601String(),
     'touchedAt': touchedAt.toIso8601String(),
     if (doneAt != null) 'doneAt': doneAt!.toIso8601String(),
@@ -114,6 +180,11 @@ class Orb {
       for (final a in j['attachments'] as List)
         Attachment.fromJson(a as Map<String, dynamic>),
     ],
+    quotes: [for (final q in j['quotes'] as List? ?? []) q as String],
+    reminder: j['reminder'] == null
+        ? null
+        : Reminder.fromJson(j['reminder'] as Map<String, dynamic>),
+    isHeart: j['isHeart'] as bool? ?? false,
     createdAt: DateTime.parse(j['createdAt'] as String),
     touchedAt: DateTime.parse(j['touchedAt'] as String),
     doneAt: j['doneAt'] == null ? null : DateTime.parse(j['doneAt'] as String),
@@ -166,7 +237,22 @@ class BucketStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  Orb? byId(String id) {
+    for (final o in _orbs) {
+      if (o.id == id) return o;
+    }
+    return null;
+  }
+
   void put(Orb orb) {
+    if (orb.isHeart && !orb.isDone) {
+      // There is only ever one heart.
+      for (var i = 0; i < _orbs.length; i++) {
+        if (_orbs[i].isHeart && _orbs[i].id != orb.id) {
+          _orbs[i] = _orbs[i].copyWith(isHeart: false);
+        }
+      }
+    }
     final i = _orbs.indexWhere((o) => o.id == orb.id);
     i < 0 ? _orbs.add(orb) : _orbs[i] = orb;
     _changed();

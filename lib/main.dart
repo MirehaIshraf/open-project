@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'home.dart';
 import 'model.dart';
+import 'notifier.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -13,12 +14,20 @@ Future<void> main() async {
   final docs = await getApplicationDocumentsDirectory();
   final store = BucketStore(Directory('${docs.path}/bucket'));
   await store.load();
-  runApp(BucketApp(store: store));
+  final notifier = Notifier(store);
+  runApp(BucketApp(store: store, notifier: notifier));
+  await notifier.start();
 }
 
 class BucketApp extends StatelessWidget {
-  const BucketApp({super.key, required this.store, this.useSensors = true});
+  const BucketApp({
+    super.key,
+    required this.store,
+    this.notifier,
+    this.useSensors = true,
+  });
   final BucketStore store;
+  final Notifier? notifier;
   final bool useSensors;
 
   @override
@@ -28,13 +37,13 @@ class BucketApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF8F7BE8),
+          seedColor: const Color(0xFF8E9BFF),
           brightness: Brightness.dark,
         ),
-        scaffoldBackgroundColor: const Color(0xFF17123A),
-        appBarTheme: const AppBarTheme(backgroundColor: Color(0xFF17123A)),
+        scaffoldBackgroundColor: const Color(0xFF0B0F26),
+        appBarTheme: const AppBarTheme(backgroundColor: Color(0xFF0B0F26)),
       ),
-      home: HomePage(store: store, useSensors: useSensors),
+      home: HomePage(store: store, notifier: notifier, useSensors: useSensors),
     );
   }
 }

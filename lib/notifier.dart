@@ -1,0 +1,241 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:flutter_timezone/flutter_timezone.dart';
+import 'package:timezone/data/latest_all.dart' as tz_data;
+import 'package:timezone/timezone.dart' as tz;
+
+import 'model.dart';
+
+enum Repeat { never, daily, weekly }
+
+/// Something the phone should show at [when].
+class Alert {
+  const Alert({
+    required this.orb,
+    required this.when,
+    required this.isAlarm,
+    this.quote,
+    this.repeat = Repeat.never,
+  });
+
+  final Orb orb;
+  final DateTime when;
+  final bool isAlarm;
+  final String? quote;
+  final Repeat repeat;
+}
+
+/// Works out every alarm, plus one surprise quote a day for two weeks.
+List<Alert> planAlerts(List<Orb> orbs, DateTime now) {
+  final alerts = <Alert>[];
+  for (final o in orbs) {
+    final r = o.reminder;
+    if (r == null) continue;
+    final quote = o.quotes.isEmpty ? null : o.quotes[now.day % o.quotes.length];
+    final once = !r.repeats || r.days.length == 7;
+    final rules = once
+        ? [r]
+        : [
+            for (final d in r.days)
+              Reminder(hour: r.hour, minute: r.minute, days: {d}),
+          ];
+    for (final rule in rules) {
+      final when = rule.nextAfter(now);
+      if (when == null) continue;
+      alerts.add(
+        Alert(
+          orb: o,
+          when: when,
+          isAlarm: true,
+          quote: quote,
+          repeat: !r.repeats
+              ? Repeat.never
+              : once
+              ? Repeat.daily
+              : Repeat.weekly,
+        ),
+      );
+    }
+  }
+
+  final quotes = [
+    for (final o in orbs)
+      for (final q in o.quotes) ...[
+        (o, q),
+        if (o.isHeart) (o, q), // The heart speaks twice as often.
+      ],
+  ];
+  if (quotes.isEmpty) return alerts;
+  for (var i = 0; i < 14; i++) {
+    final day = DateTime(now.year, now.month, now.day + i);
+    // Seeded by the date, so rescheduling never moves a day's surprise.
+    final random = Random(day.year * 10000 + day.month * 100 + day.day);
+    final minutes = 10 * 60 + random.nextInt(10 * 60);
+    final when = DateTime(day.year, day.month, day.day, 0, minutes);
+    final (orb, quote) = quotes[random.nextInt(quotes.length)];
+    if (!when.isAfter(now)) continue;
+    alerts.add(Alert(orb: orb, when: when, isAlarm: false, quote: quote));
+  }
+  return alerts;
+}
+
+class Notifier {
+  Notifier(this.store);
+
+  final BucketStore store;
+  final _plugin = FlutterLocalNotificationsPlugin();
+  bool _ready = false;
+  bool _running = false;
+  bool _dirty = false;
+
+  /// The flashcard a tapped notification asks for.
+  final tapped = ValueNotifier<({String orbId, String? quote})?>(null);
+
+  AndroidFlutterLocalNotificationsPlugin? get _android => _plugin
+      .resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin
+      >();
+
+  Future<void> start() async {
+    try {
+      tz_data.initializeTimeZones();
+      try {
+        final zone = await FlutterTimezone.getLocalTimezone();
+        tz.setLocalLocation(tz.getLocation(zone.identifier));
+      } catch (e) {
+        // Unknown zone name: times stay right, only clock changes could drift.
+        debugPrint('Time zone not found: $e');
+      }
+      await _plugin.initialize(
+        settings: const InitializationSettings(
+          android: AndroidInitializationSettings('ic_stat_bucket'),
+        ),
+        onDidReceiveNotificationResponse: (r) => _onTap(r.payload),
+      );
+      final launch = await _plugin.getNotificationAppLaunchDetails();
+      if (launch?.didNotificationLaunchApp ?? false) {
+        _onTap(launch!.notificationResponse?.payload);
+      }
+      _ready = true;
+      store.addListener(sync);
+      await sync();
+    } catch (e) {
+      // The bucket must still open when notifications are unavailable.
+      debugPrint('Notifications unavailable: $e');
+    }
+  }
+
+  void _onTap(String? payload) {
+    if (payload == null) return;
+    final j = jsonDecode(payload) as Map<String, dynamic>;
+    tapped.value = (orbId: j['id'] as String, quote: j['quote'] as String?);
+  }
+
+  /// Asks for what [orb] needs. Returns a warning when something is missing.
+  Future<String?> askFor(Orb orb) async {
+    final android = _android;
+    if (!_ready || android == null) return null;
+    if (orb.reminder == null && orb.quotes.isEmpty) return null;
+    try {
+      if (!(await android.requestNotificationsPermission() ?? false)) {
+        return 'Turn on notifications for Bucket in your phone settings.';
+      }
+      if (orb.reminder != null &&
+          !(await android.canScheduleExactNotifications() ?? false)) {
+        await android.requestExactAlarmsPermission();
+        final exact = await android.canScheduleExactNotifications() ?? false;
+        await sync();
+        if (!exact) return 'Alarms may ring late without that permission.';
+      }
+    } catch (e) {
+      debugPrint('Permission request failed: $e');
+    }
+    return null;
+  }
+
+  /// Rebuilds the schedule. Calls during a run are folded into one more run.
+  Future<void> sync() async {
+    if (!_ready) return;
+    _dirty = true;
+    if (_running) return;
+    _running = true;
+    try {
+      while (_dirty) {
+        _dirty = false;
+        await _plugin.cancelAllPendingNotifications();
+        final exact = await _android?.canScheduleExactNotifications() ?? false;
+        final alerts = planAlerts(store.inBucket, DateTime.now());
+        for (final a in alerts) {
+          if (_dirty) break;
+          await _schedule(a, exact);
+        }
+      }
+    } catch (e) {
+      debugPrint('Could not schedule: $e');
+    } finally {
+      _running = false;
+    }
+  }
+
+  static int _idOf(Alert a) {
+    final key = a.isAlarm
+        ? 'alarm ${a.orb.id} ${a.repeat == Repeat.weekly ? a.when.weekday : 0}'
+        : 'quote ${a.when.month} ${a.when.day}';
+    var h = 17;
+    for (final c in key.codeUnits) {
+      h = (h * 31 + c) & 0x3fffffff;
+    }
+    return h;
+  }
+
+  Future<void> _schedule(Alert a, bool exact) {
+    return _plugin.zonedSchedule(
+      id: _idOf(a),
+      scheduledDate: tz.TZDateTime.from(a.when, tz.local),
+      title: a.isAlarm ? a.orb.title : 'From you, to you',
+      body: a.quote ?? 'What is one tiny step?',
+      payload: jsonEncode({'id': a.orb.id, 'quote': a.quote}),
+      notificationDetails: NotificationDetails(
+        android: a.isAlarm ? _alarm : _quote,
+      ),
+      androidScheduleMode: a.isAlarm && exact
+          ? AndroidScheduleMode.exactAllowWhileIdle
+          : AndroidScheduleMode.inexactAllowWhileIdle,
+      matchDateTimeComponents: switch (a.repeat) {
+        Repeat.never => null,
+        Repeat.daily => DateTimeComponents.time,
+        Repeat.weekly => DateTimeComponents.dayOfWeekAndTime,
+      },
+    );
+  }
+
+  static final _alarm = AndroidNotificationDetails(
+    'alarms',
+    'Alarms',
+    channelDescription: 'Alarms you set on your plans',
+    importance: Importance.max,
+    priority: Priority.max,
+    category: AndroidNotificationCategory.alarm,
+    audioAttributesUsage: AudioAttributesUsage.alarm,
+    sound: const UriAndroidNotificationSound(
+      'content://settings/system/alarm_alert',
+    ),
+    // FLAG_INSISTENT: keeps ringing until opened or swiped away.
+    additionalFlags: Int32List.fromList([4]),
+    timeoutAfter: 60000,
+    color: const Color(0xFF8E9BFF),
+  );
+
+  static const _quote = AndroidNotificationDetails(
+    'quotes',
+    'Words from you',
+    channelDescription: 'One of your own quotes, at a surprise time each day',
+    styleInformation: BigTextStyleInformation(''),
+    color: Color(0xFF8E9BFF),
+  );
+}

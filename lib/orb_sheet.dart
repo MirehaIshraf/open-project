@@ -5,16 +5,18 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:record/record.dart';
 
+import 'alarm_sheet.dart';
 import 'attachments.dart';
 import 'model.dart';
 
-Future<void> showOrbSheet(BuildContext context, BucketStore store, [Orb? orb]) {
-  return showModalBottomSheet<void>(
+/// Returns the orb when it was saved.
+Future<Orb?> showOrbSheet(BuildContext context, BucketStore store, [Orb? orb]) {
+  return showModalBottomSheet<Orb>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
     showDragHandle: true,
-    backgroundColor: const Color(0xFF211A48),
+    backgroundColor: const Color(0xFF12162F),
     builder: (_) => OrbSheet(store: store, orb: orb),
   );
 }
@@ -35,6 +37,13 @@ class _OrbSheetState extends State<OrbSheet> {
   late OrbKind _kind = widget.orb?.kind ?? OrbKind.idea;
   late final List<Attachment> _attachments = [...?widget.orb?.attachments];
 
+  final _quote = TextEditingController();
+  final _quoteFocus = FocusNode();
+  late final List<String> _quotes = [...?widget.orb?.quotes];
+  late Reminder? _reminder = widget.orb?.reminder;
+  late bool _heart = widget.orb?.isHeart ?? false;
+  bool _writingQuote = false;
+
   /// Files copied in during this visit; discarded if it is not saved.
   final List<Attachment> _added = [];
   final List<Attachment> _removed = [];
@@ -54,6 +63,8 @@ class _OrbSheetState extends State<OrbSheet> {
     _clock?.cancel();
     _title.dispose();
     _note.dispose();
+    _quote.dispose();
+    _quoteFocus.dispose();
     unawaited(_cleanUp());
     super.dispose();
   }
@@ -174,6 +185,22 @@ class _OrbSheetState extends State<OrbSheet> {
     });
   }
 
+  void _addQuote() {
+    final words = _quote.text.trim();
+    setState(() {
+      if (words.isNotEmpty) _quotes.add(words);
+      _quote.clear();
+      _writingQuote = false;
+    });
+  }
+
+  Future<void> _setAlarm() async {
+    final result = await showAlarmSheet(context, _reminder);
+    if (result != null && mounted) {
+      setState(() => _reminder = result.reminder);
+    }
+  }
+
   Future<void> _save() async {
     if (_recording != null) await _toggleRecording();
     if (!mounted || _recording != null) return;
@@ -184,6 +211,10 @@ class _OrbSheetState extends State<OrbSheet> {
     if (title.isEmpty && _attachments.isNotEmpty) {
       title = _attachments.first.name;
     }
+    final pending = _quote.text.trim();
+    if (title.isEmpty && (pending.isNotEmpty || _quotes.isNotEmpty)) {
+      title = pending.isNotEmpty ? pending : _quotes.first;
+    }
     if (title.isEmpty) {
       setState(() => _error = 'Write a word, or add anything below.');
       return;
@@ -191,26 +222,32 @@ class _OrbSheetState extends State<OrbSheet> {
     final now = DateTime.now();
     final old = widget.orb;
     _saved = true;
-    _store.put(
-      old == null
-          ? Orb(
-              id: BucketStore.newId(),
-              title: title,
-              note: _note.text.trim(),
-              kind: _kind,
-              attachments: _attachments,
-              createdAt: now,
-              touchedAt: now,
-            )
-          : old.copyWith(
-              title: title,
-              note: _note.text.trim(),
-              kind: _kind,
-              attachments: _attachments,
-              touchedAt: now,
-            ),
-    );
-    Navigator.pop(context);
+    if (pending.isNotEmpty) _quotes.add(pending);
+    final orb = (old == null
+        ? Orb(
+            id: BucketStore.newId(),
+            title: title,
+            note: _note.text.trim(),
+            kind: _kind,
+            attachments: _attachments,
+            quotes: _quotes,
+            reminder: _reminder,
+            isHeart: _heart,
+            createdAt: now,
+            touchedAt: now,
+          )
+        : old.copyWith(
+            title: title,
+            note: _note.text.trim(),
+            kind: _kind,
+            attachments: _attachments,
+            quotes: _quotes,
+            reminder: () => _reminder,
+            isHeart: _heart,
+            touchedAt: now,
+          ));
+    _store.put(orb);
+    Navigator.pop(context, orb);
   }
 
   Future<void> _delete(Orb orb) async {
@@ -304,8 +341,77 @@ class _OrbSheetState extends State<OrbSheet> {
                   _removed.add(a);
                 }),
               ),
+            for (final q in _quotes)
+              _Line(
+                icon: Icons.format_quote_rounded,
+                text: q,
+                removeLabel: 'Remove quote',
+                onRemove: () => setState(() => _quotes.remove(q)),
+              ),
+            if (_reminder case final reminder?)
+              _Line(
+                icon: Icons.alarm_rounded,
+                text: describeReminder(context, reminder),
+                removeLabel: 'Remove alarm',
+                onTap: _setAlarm,
+                onRemove: () => setState(() => _reminder = null),
+              ),
+            if (_writingQuote)
+              TextField(
+                controller: _quote,
+                focusNode: _quoteFocus,
+                textCapitalization: TextCapitalization.sentences,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) => _addQuote(),
+                decoration: InputDecoration(
+                  hintText: 'Words your future self needs to hear',
+                  border: InputBorder.none,
+                  prefixIcon: const Icon(Icons.format_quote_rounded),
+                  suffixIcon: IconButton(
+                    tooltip: 'Keep this quote',
+                    icon: const Icon(Icons.check_rounded),
+                    onPressed: _addQuote,
+                  ),
+                ),
+              ),
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                _AddButton(
+                  icon: Icons.format_quote_rounded,
+                  label: 'Quote',
+                  onTap: () {
+                    setState(() => _writingQuote = true);
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted) _quoteFocus.requestFocus();
+                    });
+                  },
+                ),
+                _AddButton(
+                  icon: Icons.alarm_rounded,
+                  label: 'Alarm',
+                  onTap: _setAlarm,
+                ),
+                _AddButton(
+                  icon: _heart
+                      ? Icons.favorite_rounded
+                      : Icons.favorite_border_rounded,
+                  label: 'My heart',
+                  active: _heart,
+                  onTap: () => setState(() => _heart = !_heart),
+                ),
+                _AddButton(
+                  icon: recording ? Icons.stop_rounded : Icons.mic_rounded,
+                  label: recording
+                      ? 'Stop ${_seconds ~/ 60}:'
+                            '${(_seconds % 60).toString().padLeft(2, '0')}'
+                      : 'Speak',
+                  active: recording,
+                  onTap: _busy ? null : _toggleRecording,
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
               children: [
                 _AddButton(
                   icon: Icons.photo_rounded,
@@ -322,15 +428,7 @@ class _OrbSheetState extends State<OrbSheet> {
                   label: 'Audio',
                   onTap: _busy ? null : () => _pick(AttachmentKind.audio),
                 ),
-                _AddButton(
-                  icon: recording ? Icons.stop_rounded : Icons.mic_rounded,
-                  label: recording
-                      ? 'Stop ${_seconds ~/ 60}:'
-                            '${(_seconds % 60).toString().padLeft(2, '0')}'
-                      : 'Speak',
-                  active: recording,
-                  onTap: _busy ? null : _toggleRecording,
-                ),
+                const Spacer(),
               ],
             ),
             if (_error != null)
@@ -382,6 +480,43 @@ class _OrbSheetState extends State<OrbSheet> {
   }
 }
 
+class _Line extends StatelessWidget {
+  const _Line({
+    required this.icon,
+    required this.text,
+    required this.removeLabel,
+    required this.onRemove,
+    this.onTap,
+  });
+
+  final IconData icon;
+  final String text;
+  final String removeLabel;
+  final VoidCallback onRemove;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Row(
+        children: [
+          Icon(icon, size: 20, color: Colors.white70),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(text, maxLines: 2, overflow: TextOverflow.ellipsis),
+          ),
+          IconButton(
+            tooltip: removeLabel,
+            icon: const Icon(Icons.close_rounded, size: 20),
+            onPressed: onRemove,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _AddButton extends StatelessWidget {
   const _AddButton({
     required this.icon,
@@ -397,24 +532,26 @@ class _AddButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(16),
-      child: Padding(
-        padding: const EdgeInsets.all(6),
-        child: Column(
-          children: [
-            CircleAvatar(
-              radius: 25,
-              backgroundColor: active
-                  ? const Color(0xFFFF6B6B)
-                  : Colors.white.withValues(alpha: 0.1),
-              foregroundColor: Colors.white,
-              child: Icon(icon),
-            ),
-            const SizedBox(height: 6),
-            Text(label, style: Theme.of(context).textTheme.labelMedium),
-          ],
+    return Expanded(
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Padding(
+          padding: const EdgeInsets.all(6),
+          child: Column(
+            children: [
+              CircleAvatar(
+                radius: 25,
+                backgroundColor: active
+                    ? const Color(0xFFFF6B6B)
+                    : Colors.white.withValues(alpha: 0.1),
+                foregroundColor: Colors.white,
+                child: Icon(icon),
+              ),
+              const SizedBox(height: 6),
+              Text(label, style: Theme.of(context).textTheme.labelMedium),
+            ],
+          ),
         ),
       ),
     );
