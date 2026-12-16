@@ -9,6 +9,8 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import 'faces.dart';
+import 'scenery.dart';
+import 'wonders.dart';
 import 'model.dart';
 import 'posters.dart';
 import 'world.dart';
@@ -44,6 +46,7 @@ class _BucketViewState extends State<BucketView>
   int? _pointer;
   Offset _down = Offset.zero;
   Body? _pressed;
+  bool _slidingSky = false;
   double _held = 0;
   DateTime _lastKnock = DateTime(0);
 
@@ -137,6 +140,8 @@ class _BucketViewState extends State<BucketView>
     _pressed = null;
     _held = 0;
     _world.dragged = null;
+    if (_slidingSky) _world.ambience.letGo();
+    _slidingSky = false;
   }
 
   void _onDown(PointerDownEvent e) {
@@ -148,31 +153,55 @@ class _BucketViewState extends State<BucketView>
   }
 
   void _onMove(PointerMoveEvent e) {
-    if (e.pointer != _pointer || _pressed == null) return;
-    if (_world.dragged == null &&
-        (e.localPosition - _down).distance > kTouchSlop) {
+    if (e.pointer != _pointer) return;
+    final moved = (e.localPosition - _down).distance > kTouchSlop;
+    if (_pressed == null) {
+      // Slide the sky to another hour; it drifts back when let go.
+      if (!_slidingSky && moved && _down.dy < _skyline(_down.dx)) {
+        _slidingSky = true;
+      }
+      if (_slidingSky) {
+        _world.ambience.slide(e.delta.dx / _world.size.width * 14);
+      }
+      return;
+    }
+    if (_world.dragged == null && moved) {
       HapticFeedback.selectionClick();
       _world.dragged = _pressed;
     }
-    _world.dragTarget = e.localPosition;
+    _world.dragTarget = _world.toBucket(e.localPosition);
   }
+
+  double _skyline(double x) => Scenery.ridge(_world.size, x);
 
   void _onUp(PointerUpEvent e) {
     if (e.pointer != _pointer) return;
     final pressed = _pressed;
     final tapped =
         _world.dragged == null &&
+        !_slidingSky &&
         _held < _holdStart &&
         (e.localPosition - _down).distance <= kTouchSlop;
     _release();
     if (!tapped) return;
-    final orb = pressed?.orb ?? _world.hitStar(e.localPosition);
+    final at = e.localPosition;
+    final orb = pressed?.orb ?? _world.hitStar(at);
+    final sky = _world.ambience;
     if (orb != null) {
       widget.onOpen(orb);
-    } else if (e.localPosition.dy < _world.top) {
+    } else if (sky.wonder != null &&
+        ((wonderSpot(sky, _world.size) - const Offset(0, 30)) - at).distance <
+            64) {
+      HapticFeedback.lightImpact();
+      sky.touchWonder();
+    } else if (at.dy < _skyline(at.dx)) {
       // Touch the sky and something falls.
       HapticFeedback.lightImpact();
-      _world.meteor(at: e.localPosition);
+      _world.meteor(at: at);
+    } else if (_world.onBucket(at)) {
+      // A knock on the glass.
+      HapticFeedback.mediumImpact();
+      _world.jolt(Offset((_world.cx - at.dx) * 1.6, -200));
     }
   }
 
@@ -227,12 +256,18 @@ class _BucketPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    final scenery = Scenery(canvas, size, w.ambience, w.time, w.gravity);
+    scenery.sky();
     _background(canvas, size);
+    scenery.sunAndMoon();
     _sky(canvas);
     for (final m in w.meteors) {
       _meteor(canvas, m);
     }
-    _land(canvas, size);
+    scenery.clouds();
+    paintWonder(canvas, size, w.ambience, w.time);
+    scenery.land();
+    scenery.weather(front: false);
     // Behind the bucket only: the balls stay clean and bright.
     Grain.paint(canvas, Offset.zero & size, strength: 0.55);
 
@@ -263,7 +298,12 @@ class _BucketPainter extends CustomPainter {
       ..arcTo(rim, 0, -pi, false)
       ..close();
 
-    _shadow(canvas, base);
+    _shadow(canvas, base.shift(Offset(w.shift.dx, 0)));
+    canvas.save();
+    final foot = Offset(w.cx, w.bottom + _foot);
+    canvas.translate(foot.dx + w.shift.dx, foot.dy + w.shift.dy);
+    canvas.rotate(w.lean);
+    canvas.translate(-foot.dx, -foot.dy);
     _handle(canvas, rim);
     canvas.drawPath(
       inside,
@@ -289,43 +329,42 @@ class _BucketPainter extends CustomPainter {
       _orb(canvas, b, b.orb.id == h.id ? h.progress : 0);
     }
     _glass(canvas, body, rim, base);
+    canvas.restore();
+    scenery.weather(front: true);
     for (final f in w.flights) {
       _flight(canvas, f);
     }
   }
 
   void _background(Canvas canvas, Size size) {
-    canvas.drawRect(
-      Offset.zero & size,
-      Paint()
-        ..shader = ui.Gradient.linear(
-          Offset.zero,
-          Offset(0, size.height),
-          const [
-            Color(0xFF0B0D22),
-            Color(0xFF20204D),
-            Color(0xFF6B3A5E),
-            Color(0xFFD97B50),
-          ],
-          const [0, 0.36, 0.58, 0.75],
-        ),
-    );
-    // Two layers of dust that slide at different speeds as the phone tilts.
+    final night = w.ambience.night;
+    if (night < 0.02) return;
+    // Two layers of dust that slide at different speeds as the phone tilts,
+    // and turn with the hours.
     for (var i = 0; i < 70; i++) {
       final near = i % 4 == 0;
       final x = (i * 0.618034) % 1 * size.width;
       final p = Offset(
-        (x + w.gravity.dx * (near ? 14 : 5)) % size.width,
-        size.height * 0.6 * ((i * 0.7548777) % 1),
+        (x +
+                w.ambience.hour / 12 * size.width +
+                w.gravity.dx * (near ? 30 : 12)) %
+            size.width,
+        size.height * 0.4 * ((i * 0.7548777) % 1),
       );
       final twinkle = 0.5 + 0.5 * sin(w.time * 0.9 + i * 1.7);
       canvas.drawCircle(
         p,
         near ? 1.1 : 0.6,
-        Paint()..color = Color.fromRGBO(255, 255, 255, 0.1 + 0.35 * twinkle),
+        Paint()
+          ..color = Color.fromRGBO(
+            255,
+            255,
+            255,
+            (0.15 + 0.4 * twinkle) * night,
+          ),
       );
     }
-    _galaxy(canvas, size);
+    _galaxy(canvas, size, night);
   }
 
   /// Galaxy stars as (distance, angle), in three sizes.
@@ -354,14 +393,16 @@ class _BucketPainter extends CustomPainter {
   static double _arm(int arm, double d) => arm * pi + 4.6 * sqrt(d);
 
   /// Turns slowly, and shines brighter with every finished plan.
-  void _galaxy(Canvas canvas, Size size) {
-    final light = 0.6 + 0.4 * min(w.stars.length, 20) / 20;
+  void _galaxy(Canvas canvas, Size size, double night) {
+    final cloudy = w.ambience.isWet ? w.ambience.amount * 0.6 : 0;
+    final light =
+        (0.6 + 0.4 * min(w.stars.length, 20) / 20) * night * (1 - cloudy);
     final radius = size.width * 0.47;
     final centre = Offset(
-      size.width * 0.54 + w.gravity.dx * 9,
-      size.height * 0.225,
+      size.width * 0.54 + w.gravity.dx * 22,
+      size.height * 0.225 + (w.gravity.dy - 1) * 12,
     );
-    final spin = w.time * 0.025;
+    final spin = w.time * 0.025 + w.ambience.hour / 24 * 2 * pi;
     final tiltX = cos(-0.42), tiltY = sin(-0.42);
     Offset at(double d, double a) {
       final x = cos(a + spin) * d * radius;
@@ -413,7 +454,9 @@ class _BucketPainter extends CustomPainter {
 
   void _meteor(Canvas canvas, Meteor m) {
     if (m.t <= 0) return;
-    final light = sin(pi * m.t / m.life).clamp(0.0, 1.0);
+    final light =
+        sin(pi * m.t / m.life).clamp(0.0, 1.0) *
+        (0.55 + 0.45 * w.ambience.night);
     final head = m.from + m.velocity * m.t;
     final tail = head - m.velocity * (0.1 + 0.2 * light);
     canvas.drawLine(
@@ -476,46 +519,6 @@ class _BucketPainter extends CustomPainter {
     );
   }
 
-  /// Dunes under the sky, and someone small looking up at it all.
-  void _land(Canvas canvas, Size size) {
-    final width = size.width, h = size.height;
-    final slide = w.gravity.dx * 4;
-    Path dune(double left, double c1, double c2, double right) => Path()
-      ..moveTo(-10, h * left)
-      ..cubicTo(
-        width * 0.3,
-        h * c1,
-        width * 0.62,
-        h * c2,
-        width + 10,
-        h * right,
-      )
-      ..lineTo(width + 10, h)
-      ..lineTo(-10, h)
-      ..close();
-    canvas.save();
-    canvas.translate(slide, 0);
-    canvas.drawPath(
-      dune(0.735, 0.70, 0.75, 0.715),
-      Paint()..color = const Color(0xFFB4513B),
-    );
-    paintFigure(
-      canvas,
-      Offset(width * 0.93, h * 0.724),
-      30,
-      shadow: const Offset(-1.2, 0.5),
-    );
-    canvas.restore();
-    canvas.drawPath(
-      dune(0.765, 0.80, 0.735, 0.785),
-      Paint()..color = const Color(0xFF7A3346),
-    );
-    canvas.drawPath(
-      dune(0.90, 0.845, 0.885, 0.86),
-      Paint()..color = const Color(0xFF2A1B38),
-    );
-  }
-
   void _shadow(Canvas canvas, Rect base) {
     // One long shadow, thrown by the light on the horizon.
     final y = base.bottom + _foot - 4;
@@ -533,8 +536,8 @@ class _BucketPainter extends CustomPainter {
   }
 
   void _handle(Canvas canvas, Rect rim) {
-    final sway = w.gravity.dx * 30;
-    final rise = w.topHalf * 0.95 * (w.gravity.dy < 0 ? 0.8 : 1);
+    final sway = (w.gravity.dx * 0.1 - w.lean) * 320 + w.gravity.dx * 18;
+    final rise = w.topHalf * 1.22 * (w.gravity.dy < 0 ? 0.8 : 1);
     final path = Path()
       ..moveTo(rim.left + 2, w.top)
       ..cubicTo(
@@ -631,7 +634,7 @@ class _BucketPainter extends CustomPainter {
     canvas.drawCircle(Offset.zero, r, Paint()..color = color);
     canvas.save();
     canvas.clipPath(Path()..addOval(ball));
-    canvas.rotate(w.faceAngle);
+    canvas.rotate(w.faceAngle - w.lean);
     final photo = _photoOf(orb);
     final picture = photo ?? PosterPrints.of(posterOf(orb));
     if (picture != null) {

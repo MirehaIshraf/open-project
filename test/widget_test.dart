@@ -5,12 +5,14 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:open_project/alarm_sheet.dart';
+import 'package:open_project/ambience.dart';
 import 'package:open_project/faces.dart';
 import 'package:open_project/flash_card.dart';
 import 'package:open_project/main.dart';
 import 'package:open_project/model.dart';
 import 'package:open_project/notifier.dart';
 import 'package:open_project/thoughts.dart';
+import 'package:open_project/wonders.dart';
 import 'package:open_project/world.dart';
 
 Orb orb(String id, {String title = 'Orb', DateTime? touched}) => Orb(
@@ -312,5 +314,91 @@ void main() {
       }
     });
     expect(seen, hasLength(12));
+  });
+
+  test('the bucket slides with a tilt, hops when shaken, and settles', () {
+    final world = BucketWorld()..layout(const Size(400, 850));
+    void run(int frames) {
+      for (var i = 0; i < frames; i++) {
+        world.tick(1 / 60);
+      }
+    }
+
+    world.gravity = const Offset(0.7, 0.7);
+    run(240);
+    expect(world.shift.dx, greaterThan(10));
+    expect(world.lean, greaterThan(0.04));
+    const p = Offset(120, 500);
+    expect((world.toBucket(world.toScreen(p)) - p).distance, lessThan(0.001));
+
+    world.gravity = const Offset(0, 1);
+    run(300);
+    world.jolt(const Offset(0, -400));
+    run(5);
+    expect(world.shift.dy, lessThan(-5));
+    run(400);
+    expect(world.shift.distance, lessThan(1));
+    expect(world.lean.abs(), lessThan(0.005));
+  });
+
+  test('weather follows the season', () {
+    Set<Weather> seen(int month) => {
+      for (var d = 1; d <= 28; d++)
+        for (var h = 0; h < 24; h++) weatherAt(DateTime(2026, month, d, h)),
+    };
+    expect(seen(1), {Weather.snow, Weather.clear, Weather.mist});
+    expect(seen(4), contains(Weather.petals));
+    expect(seen(7), containsAll([Weather.rain, Weather.storm]));
+    expect(seen(7), isNot(contains(Weather.snow)));
+    expect(seen(10), contains(Weather.leaves));
+  });
+
+  test('day and night come with the clock, and a slid sky returns to now', () {
+    final sky = Ambience(clock: () => DateTime(2026, 4, 3, 12));
+    void run(int frames) {
+      for (var i = 0; i < frames; i++) {
+        sky.tick(1 / 60, const Offset(0, 1));
+      }
+    }
+
+    expect(sky.night, 0);
+    sky.slide(11);
+    run(1);
+    expect(sky.night, 1);
+    expect(sky.note.value, startsWith('Spring night'));
+    sky.letGo();
+    run(600);
+    expect(sky.away, 0);
+    expect(sky.night, 0);
+  });
+
+  test('every wonder gets its turn, at its own time of day', () {
+    final seen = <Wonder>{};
+    for (final hour in [12, 23]) {
+      final sky = Ambience(clock: () => DateTime(2026, 4, 3, hour));
+      for (var i = 0; i < 60 * 60 * 12; i++) {
+        sky.tick(1 / 30, const Offset(0, 1));
+        if (sky.wonder case final w?) {
+          expect(w.fits(sky.night), isTrue);
+          seen.add(w);
+        }
+      }
+    }
+    expect(seen, Wonder.values.toSet());
+  });
+
+  test('every wonder can be drawn from start to end', () {
+    for (final hour in [12, 23]) {
+      final sky = Ambience(clock: () => DateTime(2026, 4, 3, hour));
+      for (final w in Wonder.values) {
+        sky.startWonder(w);
+        for (final t in [0.0, 0.02, 0.5, 0.98, 1.0]) {
+          sky.wonderAge = w.seconds * t;
+          final recorder = ui.PictureRecorder();
+          paintWonder(Canvas(recorder), const Size(400, 850), sky, t * 20);
+          recorder.endRecording().dispose();
+        }
+      }
+    }
   });
 }

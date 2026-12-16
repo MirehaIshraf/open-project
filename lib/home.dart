@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 
+import 'ambience.dart';
 import 'bucket_view.dart';
 import 'flash_card.dart';
 import 'list_page.dart';
@@ -34,6 +35,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final _world = BucketWorld();
   final _random = Random();
   StreamSubscription<AccelerometerEvent>? _tilt;
+  Offset _steady = const Offset(0, 1);
   DateTime _lastJolt = DateTime(0);
   int _jolts = 0;
   bool _choosing = false;
@@ -174,6 +176,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
     _world.gravity = Offset.lerp(_world.gravity, target, 0.2)!;
 
+    // What is left after slow tilting is a shove: it moves the bucket.
+    final felt = Offset(-e.x, e.y) / 9.8;
+    _steady = Offset.lerp(_steady, felt, 0.12)!;
+    final shove = felt - _steady;
+    if (shove.distance > 0.22) _world.jolt(shove * 95);
+
     final force = sqrt(e.x * e.x + e.y * e.y + e.z * e.z);
     if (force < 22) return;
     final now = DateTime.now();
@@ -307,6 +315,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           ),
                         ),
                       ),
+                      const SizedBox(height: 4),
+                      IgnorePointer(child: _SkyWords(_world.ambience)),
                       const Spacer(),
                       IgnorePointer(
                         child: Center(
@@ -355,6 +365,54 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Names the sky, or tells the line of a wonder that was touched.
+class _SkyWords extends StatelessWidget {
+  const _SkyWords(this.sky);
+  final Ambience sky;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([sky.note, sky.caption]),
+      builder: (context, _) {
+        final wonder = sky.caption.value;
+        final small = Theme.of(
+          context,
+        ).textTheme.bodySmall?.copyWith(color: Colors.white70);
+        return AnimatedSwitcher(
+          duration: const Duration(milliseconds: 350),
+          layoutBuilder: (current, previous) => Stack(
+            alignment: Alignment.topLeft,
+            children: [...previous, ?current],
+          ),
+          child: wonder == null
+              ? Text(sky.note.value, key: const ValueKey('sky'), style: small)
+              : Column(
+                  key: ValueKey(wonder),
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const SizedBox(height: 4),
+                    Text(
+                      wonder.caption,
+                      style: const TextStyle(
+                        fontFamily: 'DM Serif Display',
+                        fontSize: 20,
+                        height: 1.2,
+                        color: paper,
+                      ),
+                    ),
+                    if (wonder.story case final story?) ...[
+                      const SizedBox(height: 4),
+                      Text('After “$story”, wretchedshadow', style: small),
+                    ],
+                  ],
+                ),
+        );
+      },
     );
   }
 }

@@ -2,6 +2,7 @@ import 'dart:math';
 
 import 'package:flutter/widgets.dart';
 
+import 'ambience.dart';
 import 'model.dart';
 
 class Body {
@@ -41,6 +42,17 @@ class Meteor {
 
 /// Circle physics inside a bucket shaped like an upside-down cut cone.
 class BucketWorld extends ChangeNotifier {
+  BucketWorld({Ambience? ambience}) : ambience = ambience ?? Ambience();
+
+  final Ambience ambience;
+
+  /// How far the bucket has slid or hopped, and how much it leans. The balls
+  /// live in the bucket's own frame, so they feel every move it makes.
+  Offset shift = Offset.zero;
+  double lean = 0;
+  Offset _shiftSpeed = Offset.zero;
+  double _leanSpeed = 0;
+
   Size size = Size.zero;
   final List<Body> bodies = [];
   final List<Flight> flights = [];
@@ -75,6 +87,28 @@ class BucketWorld extends ChangeNotifier {
   double get topHalf => min(size.width * 0.40, 230);
   double get bottomHalf => topHalf * 0.68;
 
+  Offset get _foot => Offset(cx, bottom + 26);
+
+  Offset toScreen(Offset p) => _turn(p - _foot, lean) + _foot + shift;
+  Offset toBucket(Offset p) => _turn(p - _foot - shift, -lean) + _foot;
+
+  static Offset _turn(Offset p, double a) =>
+      Offset(p.dx * cos(a) - p.dy * sin(a), p.dx * sin(a) + p.dy * cos(a));
+
+  /// Pushes the bucket; upwards makes it hop.
+  void jolt(Offset push) {
+    _shiftSpeed = Offset(
+      (_shiftSpeed.dx + push.dx).clamp(-900.0, 900.0),
+      (_shiftSpeed.dy + min(0, push.dy)).clamp(-620.0, 900.0),
+    );
+    _leanSpeed = (_leanSpeed + push.dx * 0.004).clamp(-3.0, 3.0);
+  }
+
+  bool onBucket(Offset screen) {
+    final p = toBucket(screen);
+    return p.dy > top && p.dy < bottom + 26 && (p.dx - cx).abs() < topHalf;
+  }
+
   void layout(Size s) {
     if (s == size) return;
     size = s;
@@ -92,7 +126,7 @@ class BucketWorld extends ChangeNotifier {
       }
       final star = done[b.orb.id];
       if (star != null) {
-        flights.add(Flight(star, b.pos, b.r));
+        flights.add(Flight(star, toScreen(b.pos), b.r));
         // The sky celebrates when it arrives.
         shower(9, after: 0.9);
       }
@@ -122,7 +156,8 @@ class BucketWorld extends ChangeNotifier {
     }
   }
 
-  Body? hit(Offset p) {
+  Body? hit(Offset screen) {
+    final p = toBucket(screen);
     Body? best;
     var bestDistance = double.infinity;
     for (final b in bodies) {
@@ -186,6 +221,7 @@ class BucketWorld extends ChangeNotifier {
 
   void toss(String id) {
     chosenId = id;
+    jolt(Offset((_random.nextDouble() - 0.5) * 300, -430));
     for (final b in bodies) {
       b.vel += b.orb.id == id
           ? Offset((cx - b.pos.dx) * 1.5, -950)
@@ -197,6 +233,7 @@ class BucketWorld extends ChangeNotifier {
     if (size == Size.zero) return;
     final frame = min(dt, 1 / 30);
     time += frame;
+    ambience.tick(frame, gravity);
     if (gravity.distance > 0.3) {
       final target = atan2(-gravity.dx, gravity.dy);
       var turn = (target - faceAngle) % (2 * pi);
@@ -232,12 +269,47 @@ class BucketWorld extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// A springy slide and lean, and a hop that lands. Returns its acceleration.
+  Offset _moveBucket() {
+    final side = gravity.dx.clamp(-1.0, 1.0);
+    final ax = (side * size.width * 0.07 - shift.dx) * 70 - _shiftSpeed.dx * 5;
+    final flying = shift.dy < 0 || _shiftSpeed.dy < 0;
+    final ay = flying ? 1900.0 : 0.0;
+    _shiftSpeed += Offset(ax, ay) * _step;
+    shift += _shiftSpeed * _step;
+    final reach = size.width * 0.11;
+    if (shift.dx.abs() > reach) {
+      shift = Offset(shift.dx.clamp(-reach, reach), shift.dy);
+      _shiftSpeed = Offset(-_shiftSpeed.dx * 0.4, _shiftSpeed.dy);
+    }
+    if (shift.dy > 0) {
+      final landing = _shiftSpeed.dy;
+      shift = Offset(shift.dx, 0);
+      _shiftSpeed = Offset(_shiftSpeed.dx, landing > 90 ? -landing * 0.35 : 0);
+      if (landing > 200) onKnock?.call(landing);
+    }
+    _leanSpeed += ((side * 0.1 - lean) * 85 - _leanSpeed * 4) * _step;
+    lean = (lean + _leanSpeed * _step).clamp(-0.17, 0.17);
+    return Offset(ax.clamp(-2600.0, 2600.0), ay);
+  }
+
+  @override
+  void dispose() {
+    ambience.dispose();
+    super.dispose();
+  }
+
   void _advance() {
+    // Inside a moving bucket, everything is thrown the other way.
+    // Sideways pull is softened, so it takes a real tilt to spill them.
+    final side = gravity.dy > 0.3 ? 0.7 : 1.0;
+    final pull =
+        Offset(gravity.dx * side, gravity.dy) * 1500 - _moveBucket() * 0.45;
     for (final b in bodies) {
       if (identical(b, dragged)) {
         b.vel = (dragTarget - b.pos) * 14;
       } else {
-        b.vel = (b.vel + gravity * (1500 * _step)) * 0.997;
+        b.vel = (b.vel + pull * _step) * 0.997;
       }
       b.pos += b.vel * _step;
     }
