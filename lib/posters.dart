@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -6,6 +7,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
 import 'model.dart';
+
+part 'posters_two.dart';
 
 const ink = Color(0xFF181A33);
 const paper = Color(0xFFF2E8D5);
@@ -18,14 +21,43 @@ const _pink = Color(0xFFEF8E9C);
 const _olive = Color(0xFF4B5532);
 
 /// The poster of an orb: the one chosen, or one that always fits its id.
-PosterArt posterOf(Orb o) {
-  final chosen = o.poster;
-  if (chosen != null) return chosen;
-  var h = 5;
-  for (final c in o.id.codeUnits) {
-    h = (h * 33 + c) & 0x3fffffff;
+PosterArt posterOf(Orb o) =>
+    o.poster ?? PosterArt.values[stableHash(o.id) % PosterArt.values.length];
+
+/// What an orb looks like: its poster, or its own photo or sketch.
+class OrbArt extends StatelessWidget {
+  const OrbArt({super.key, required this.store, required this.orb});
+  final BucketStore store;
+  final Orb orb;
+
+  @override
+  Widget build(BuildContext context) {
+    final photo = orb.poster == null ? orb.photo : null;
+    if (photo == null) return PosterView(posterOf(orb));
+    return Image.file(
+      File(store.pathOf(photo)),
+      fit: BoxFit.cover,
+      cacheWidth: 900,
+      errorBuilder: (_, _, _) => PosterView(posterOf(orb)),
+    );
   }
-  return PosterArt.values[h % PosterArt.values.length];
+}
+
+/// Every poster as a small ready-made picture, so balls can wear them.
+abstract final class PosterPrints {
+  static final Map<PosterArt, ui.Image> _prints = {};
+  static ui.Image? of(PosterArt art) => _prints[art];
+
+  static Future<void> load() async {
+    const side = 240;
+    for (final art in PosterArt.values) {
+      final recorder = ui.PictureRecorder();
+      paintPoster(Canvas(recorder), Size.square(side.toDouble()), art);
+      final picture = recorder.endRecording();
+      _prints[art] = await picture.toImage(side, side);
+      picture.dispose();
+    }
+  }
 }
 
 /// Printed-paper texture, shared by the whole app.
@@ -171,6 +203,22 @@ void paintPoster(Canvas canvas, Size size, PosterArt art) {
       _stairs(canvas, size);
     case PosterArt.voyage:
       _voyage(canvas, size);
+    case PosterArt.bloom:
+      _bloom(canvas, size);
+    case PosterArt.summit:
+      _summit(canvas, size);
+    case PosterArt.phases:
+      _phases(canvas, size);
+    case PosterArt.balloon:
+      _balloon(canvas, size);
+    case PosterArt.labyrinth:
+      _labyrinth(canvas, size);
+    case PosterArt.lighthouse:
+      _lighthouse(canvas, size);
+    case PosterArt.rain:
+      _rain(canvas, size);
+    case PosterArt.mirror:
+      _mirror(canvas, size);
   }
   Grain.paint(canvas, Offset.zero & size, strength: 0.65);
   canvas.restore();
@@ -522,133 +570,4 @@ void _voyage(Canvas c, Size z) {
   );
   wave(0.71, _teal, 2);
   wave(0.84, ink, 4);
-}
-
-/// The same eight ideas, small enough to live behind a face on a ball.
-void paintBallMotif(
-  Canvas c,
-  double r,
-  PosterArt art,
-  Color light,
-  Color dark,
-) {
-  final soft = Paint()..color = light.withValues(alpha: 0.4);
-  final deep = Paint()..color = dark.withValues(alpha: 0.2);
-  final line = Paint()
-    ..style = PaintingStyle.stroke
-    ..strokeWidth = r * 0.035
-    ..color = dark.withValues(alpha: 0.28);
-  final o = Offset(0, -r * 0.32);
-  switch (art) {
-    case PosterArt.dunes:
-      c.drawCircle(Offset(r * 0.52, -r * 0.58), r * 0.17, soft);
-      c.drawPath(
-        Path()
-          ..moveTo(-r, -r * 0.05)
-          ..quadraticBezierTo(-r * 0.3, -r * 0.4, r, r * 0.1)
-          ..lineTo(r, r)
-          ..lineTo(-r, r)
-          ..close(),
-        deep,
-      );
-    case PosterArt.doorway:
-      c.drawRect(Rect.fromLTRB(-r * 0.46, -r * 0.74, r * 0.46, r), soft);
-    case PosterArt.eclipse:
-      c.drawCircle(o, r * 0.6, soft);
-      c.drawCircle(Offset(r * 0.14, -r * 0.4), r * 0.5, soft);
-    case PosterArt.orbit:
-      c.drawCircle(o, r * 0.52, line);
-      c.drawCircle(o, r * 0.74, line);
-      c.drawCircle(o + Offset(r * 0.42, -r * 0.31), r * 0.08, soft);
-    case PosterArt.arches:
-      for (final k in const [0.78, 0.54]) {
-        c.drawPath(
-          Path()
-            ..moveTo(-r * k, r)
-            ..lineTo(-r * k, o.dy + r * 0.2)
-            ..arcToPoint(
-              Offset(r * k, o.dy + r * 0.2),
-              radius: Radius.circular(r * k),
-            )
-            ..lineTo(r * k, r)
-            ..close(),
-          k > 0.6 ? deep : soft,
-        );
-      }
-    case PosterArt.twoSelves:
-      c.drawCircle(Offset(-r * 0.36, -r * 0.3), r * 0.5, soft);
-      c.drawCircle(Offset(r * 0.36, -r * 0.3), r * 0.5, deep);
-    case PosterArt.stairs:
-      for (var i = 0; i < 4; i++) {
-        c.drawRect(
-          Rect.fromLTRB(r * (i * 0.46 - 0.9), -r * (i * 0.2 - 0.02), r, r),
-          Paint()..color = dark.withValues(alpha: 0.09),
-        );
-      }
-    case PosterArt.voyage:
-      for (var i = 0; i < 3; i++) {
-        final path = Path();
-        for (var k = 0; k <= 16; k++) {
-          final x = r * (k / 8 - 1);
-          final y = r * (-0.62 + i * 0.3 + 0.06 * sin(k * 0.9 + i));
-          k == 0 ? path.moveTo(x, y) : path.lineTo(x, y);
-        }
-        c.drawPath(path, line);
-      }
-  }
-}
-
-/// Returns the chosen poster, or null when dismissed.
-Future<PosterArt?> pickPoster(BuildContext context, PosterArt current) {
-  return showModalBottomSheet<PosterArt>(
-    context: context,
-    useSafeArea: true,
-    isScrollControlled: true,
-    showDragHandle: true,
-    backgroundColor: ink,
-    builder: (context) => SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-      child: Column(
-        children: [
-          Text(
-            'Pick what it feels like',
-            style: Theme.of(context).textTheme.headlineSmall,
-          ),
-          const SizedBox(height: 18),
-          GridView.count(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            crossAxisCount: 2,
-            mainAxisSpacing: 12,
-            crossAxisSpacing: 12,
-            childAspectRatio: 1.15,
-            children: [
-              for (final art in PosterArt.values)
-                Semantics(
-                  button: true,
-                  selected: art == current,
-                  label: '${art.label} poster',
-                  excludeSemantics: true,
-                  child: GestureDetector(
-                    onTap: () => Navigator.pop(context, art),
-                    child: Container(
-                      foregroundDecoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(14),
-                        border: art == current
-                            ? Border.all(color: paper, width: 3)
-                            : null,
-                      ),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(14),
-                        child: PosterView(art),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ],
-      ),
-    ),
-  );
 }

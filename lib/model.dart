@@ -1,13 +1,15 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
 enum OrbKind {
   plan('Plan', Color(0xFFEC7A5C), Icons.flag_rounded),
   work('Work', Color(0xFF8DB0E2), Icons.bolt_rounded),
-  idea('Idea', Color(0xFFEDBB55), Icons.lightbulb_rounded);
+  idea('Idea', Color(0xFFEDBB55), Icons.lightbulb_rounded),
+  random('Random', Color(0xFF9CC5A1), Icons.bubble_chart_rounded);
 
   const OrbKind(this.label, this.color, this.icon);
   final String label;
@@ -23,10 +25,27 @@ enum PosterArt {
   arches('Arches'),
   twoSelves('Two selves'),
   stairs('Stairs'),
-  voyage('Voyage');
+  voyage('Voyage'),
+  bloom('Bloom'),
+  summit('Summit'),
+  phases('Moon phases'),
+  balloon('Balloon'),
+  labyrinth('Labyrinth'),
+  lighthouse('Lighthouse'),
+  rain('Rain'),
+  mirror('Mirror');
 
   const PosterArt(this.label);
   final String label;
+}
+
+/// The same number for the same text, on every phone and every run.
+int stableHash(String text) {
+  var h = 5;
+  for (final c in text.codeUnits) {
+    h = (h * 33 + c) & 0x3fffffff;
+  }
+  return h;
 }
 
 enum AttachmentKind { image, pdf, audio }
@@ -136,11 +155,19 @@ class Orb {
   /// The one plan that matters most. It beats.
   final bool isHeart;
 
-  /// The art on its ball and flashcard; null lets the app choose.
+  /// The art on its ball and flashcard. Null shows its own picture, or lets
+  /// the app choose.
   final PosterArt? poster;
   final DateTime createdAt;
   final DateTime touchedAt;
   final DateTime? doneAt;
+
+  Attachment? get photo {
+    for (final a in attachments) {
+      if (a.kind == AttachmentKind.image) return a;
+    }
+    return null;
+  }
 
   bool get isDone => doneAt != null;
 
@@ -158,7 +185,7 @@ class Orb {
     List<String>? quotes,
     Reminder? Function()? reminder,
     bool? isHeart,
-    PosterArt? poster,
+    PosterArt? Function()? poster,
     DateTime? touchedAt,
     DateTime? doneAt,
     bool clearDone = false,
@@ -171,7 +198,7 @@ class Orb {
     quotes: quotes ?? this.quotes,
     reminder: reminder == null ? this.reminder : reminder(),
     isHeart: isHeart ?? this.isHeart,
-    poster: poster ?? this.poster,
+    poster: poster == null ? this.poster : poster(),
     createdAt: createdAt,
     touchedAt: touchedAt ?? this.touchedAt,
     doneAt: clearDone ? null : doneAt ?? this.doneAt,
@@ -299,6 +326,16 @@ class BucketStore extends ChangeNotifier {
     final safe = extension.replaceAll(RegExp('[^A-Za-z0-9]'), '');
     final file = safe.isEmpty ? newId() : '${newId()}.$safe';
     return (file: file, path: '${_media.path}/$file');
+  }
+
+  Future<Attachment> addSketch(Uint8List png) async {
+    final slot = newMediaPath('png');
+    await File(slot.path).writeAsBytes(png, flush: true);
+    return Attachment(
+      kind: AttachmentKind.image,
+      name: 'Sketch',
+      file: slot.file,
+    );
   }
 
   Future<void> deleteMedia(Attachment a) async {

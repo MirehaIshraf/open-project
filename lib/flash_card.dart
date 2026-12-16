@@ -1,25 +1,54 @@
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'attachments.dart';
 import 'model.dart';
 import 'posters.dart';
+import 'thoughts.dart';
 
-/// Lifts a card out of the bucket. Returns true when the orb should open.
-Future<bool> showFlashCard(
+/// A card about an orb, or one of the app's own thoughts when [orb] is null.
+class CardData {
+  const CardData({this.orb, this.words, this.art = PosterArt.dunes});
+  final Orb? orb;
+  final String? words;
+  final PosterArt art;
+}
+
+/// Your own cards and the app's thoughts, shuffled together.
+List<CardData> buildDeck(BucketStore store, Random random, {CardData? first}) {
+  final mine = [
+    for (final o in store.inBucket)
+      for (final q in o.quotes)
+        if (o.id != first?.orb?.id || q != first?.words)
+          CardData(orb: o, words: q),
+  ]..shuffle(random);
+  final given = [
+    for (final (art, words) in thoughts) CardData(art: art, words: words),
+  ]..shuffle(random);
+  final deck = <CardData>[?first];
+  // Alternate, so your own words keep turning up.
+  for (var i = 0; i < max(mine.length, given.length); i++) {
+    if (i < mine.length) deck.add(mine[i]);
+    if (i < given.length) deck.add(given[i]);
+  }
+  return deck;
+}
+
+/// Lifts a deck out of the bucket. Returns the card whose button was pressed.
+Future<CardData?> showDeck(
   BuildContext context,
   BucketStore store,
-  Orb orb,
-  String? quote,
-) async {
-  final open = await showGeneralDialog<bool>(
+  List<CardData> deck,
+) {
+  return showGeneralDialog<CardData>(
     context: context,
     barrierDismissible: true,
-    barrierLabel: 'Close card',
+    barrierLabel: 'Close cards',
     barrierColor: const Color(0xB305060F),
     transitionDuration: const Duration(milliseconds: 650),
-    pageBuilder: (_, _, _) => FlashCard(store: store, orb: orb, quote: quote),
+    pageBuilder: (_, _, _) => _Deck(store: store, deck: deck),
     transitionBuilder: (_, animation, _, child) {
       final t = CurvedAnimation(
         parent: animation,
@@ -38,21 +67,52 @@ Future<bool> showFlashCard(
       );
     },
   );
-  return open ?? false;
 }
 
-/// Front: your own words. Back: the plan they belong to.
+class _Deck extends StatefulWidget {
+  const _Deck({required this.store, required this.deck});
+  final BucketStore store;
+  final List<CardData> deck;
+
+  @override
+  State<_Deck> createState() => _DeckState();
+}
+
+class _DeckState extends State<_Deck> {
+  final _pages = PageController(viewportFraction: 0.84);
+
+  @override
+  void dispose() {
+    _pages.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    return Center(
+      child: SizedBox(
+        height: min(size.height * 0.72, size.width * 0.84 / 0.66),
+        child: PageView.builder(
+          controller: _pages,
+          itemCount: widget.deck.length,
+          onPageChanged: (_) => HapticFeedback.selectionClick(),
+          itemBuilder: (_, i) => Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 7),
+            child: FlashCard(store: widget.store, data: widget.deck[i]),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Front: a poster and some words. Back: what to do with them.
 class FlashCard extends StatefulWidget {
-  const FlashCard({
-    super.key,
-    required this.store,
-    required this.orb,
-    this.quote,
-  });
+  const FlashCard({super.key, required this.store, required this.data});
 
   final BucketStore store;
-  final Orb orb;
-  final String? quote;
+  final CardData data;
 
   @override
   State<FlashCard> createState() => _FlashCardState();
@@ -63,55 +123,35 @@ class _FlashCardState extends State<FlashCard> {
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 36),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 360),
-          child: AspectRatio(
-            aspectRatio: 0.68,
-            child: TweenAnimationBuilder<double>(
-              tween: Tween(end: _flipped ? 1 : 0),
-              duration: const Duration(milliseconds: 550),
-              curve: Curves.easeInOutCubic,
-              builder: (context, t, _) {
-                final back = t > 0.5;
-                return Transform(
-                  alignment: Alignment.center,
-                  transform: Matrix4.identity()
-                    ..setEntry(3, 2, 0.0012)
-                    ..rotateY(pi * (back ? t - 1 : t)),
-                  child: _side(context, back),
-                );
-              },
+    return TweenAnimationBuilder<double>(
+      tween: Tween(end: _flipped ? 1 : 0),
+      duration: const Duration(milliseconds: 550),
+      curve: Curves.easeInOutCubic,
+      builder: (context, t, _) {
+        final back = t > 0.5;
+        return Transform(
+          alignment: Alignment.center,
+          transform: Matrix4.identity()
+            ..setEntry(3, 2, 0.0012)
+            ..rotateY(pi * (back ? t - 1 : t)),
+          child: Material(
+            color: paper,
+            borderRadius: BorderRadius.circular(22),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => setState(() => _flipped = !_flipped),
+              child: back ? _back(context) : _front(context),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
-  Widget _side(BuildContext context, bool back) {
-    return Material(
-      color: paper,
-      borderRadius: BorderRadius.circular(22),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: () => setState(() => _flipped = !_flipped),
-        child: back
-            ? Padding(
-                padding: const EdgeInsets.fromLTRB(26, 26, 26, 18),
-                child: _back(context),
-              )
-            : _front(context),
-      ),
-    );
-  }
-
-  /// A printed poster: art with a paper margin, and your words beneath.
   Widget _front(BuildContext context) {
     final text = Theme.of(context).textTheme;
-    final words = widget.quote ?? widget.orb.title;
+    final orb = widget.data.orb;
+    final words = widget.data.words ?? orb!.title;
     final size = switch (words.length) {
       < 45 => 27.0,
       < 100 => 22.0,
@@ -125,7 +165,11 @@ class _FlashCardState extends State<FlashCard> {
             flex: 62,
             child: ClipRRect(
               borderRadius: BorderRadius.circular(10),
-              child: PosterView(posterOf(widget.orb)),
+              child: SizedBox.expand(
+                child: orb == null
+                    ? PosterView(widget.data.art)
+                    : OrbArt(store: widget.store, orb: orb),
+              ),
             ),
           ),
           Expanded(
@@ -149,7 +193,7 @@ class _FlashCardState extends State<FlashCard> {
             ),
           ),
           Text(
-            'Tap to turn',
+            'Tap to turn  ·  Swipe for more',
             style: text.labelMedium?.copyWith(
               color: ink.withValues(alpha: 0.7),
             ),
@@ -161,68 +205,79 @@ class _FlashCardState extends State<FlashCard> {
 
   Widget _back(BuildContext context) {
     final text = Theme.of(context).textTheme;
-    final orb = widget.orb;
-    final days = DateTime.now().difference(orb.createdAt).inDays;
-    final when = switch (days) {
-      0 => 'today',
-      1 => 'yesterday',
-      _ => '$days days ago',
-    };
+    final orb = widget.data.orb;
+    final String title, line;
+    if (orb == null) {
+      title = 'Does this one stay with you?';
+      line = 'Drop it in the bucket and it can find you again.';
+    } else {
+      final days = DateTime.now().difference(orb.createdAt).inDays;
+      final when = switch (days) {
+        0 => 'today',
+        1 => 'yesterday',
+        _ => '$days days ago',
+      };
+      title = orb.title;
+      line = orb.isDone
+          ? 'You started this $when, and you did it.'
+          : 'You dropped this in $when.\nWhat is one tiny step?';
+    }
     final voice = [
-      for (final a in orb.attachments)
+      for (final a in orb?.attachments ?? const <Attachment>[])
         if (a.kind == AttachmentKind.audio) a,
     ];
-    return Column(
-      children: [
-        Expanded(
-          child: Center(
-            child: SingleChildScrollView(
-              child: Column(
-                children: [
-                  Text(
-                    orb.title,
-                    textAlign: TextAlign.center,
-                    style: text.headlineSmall?.copyWith(color: ink),
-                  ),
-                  const SizedBox(height: 14),
-                  Text(
-                    orb.isDone
-                        ? 'You started this $when, and you did it.'
-                        : 'You dropped this in $when.\nWhat is one tiny step?',
-                    textAlign: TextAlign.center,
-                    style: text.bodyLarge?.copyWith(color: ink),
-                  ),
-                  if (voice.isNotEmpty) ...[
-                    const SizedBox(height: 16),
-                    Material(
-                      color: ink,
-                      borderRadius: BorderRadius.circular(16),
-                      child: AttachmentTile(
-                        attachment: voice.last,
-                        path: widget.store.pathOf(voice.last),
-                      ),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 24, 24, 16),
+      child: Column(
+        children: [
+          Expanded(
+            child: Center(
+              child: SingleChildScrollView(
+                child: Column(
+                  children: [
+                    Text(
+                      title,
+                      textAlign: TextAlign.center,
+                      style: text.headlineSmall?.copyWith(color: ink),
                     ),
+                    const SizedBox(height: 14),
+                    Text(
+                      line,
+                      textAlign: TextAlign.center,
+                      style: text.bodyLarge?.copyWith(color: ink),
+                    ),
+                    if (voice.isNotEmpty) ...[
+                      const SizedBox(height: 16),
+                      Material(
+                        color: ink,
+                        borderRadius: BorderRadius.circular(16),
+                        child: AttachmentTile(
+                          attachment: voice.last,
+                          path: widget.store.pathOf(voice.last),
+                        ),
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
           ),
-        ),
-        FilledButton(
-          style: FilledButton.styleFrom(
-            backgroundColor: ink,
-            foregroundColor: Colors.white,
-            minimumSize: const Size.fromHeight(50),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: ink,
+              foregroundColor: Colors.white,
+              minimumSize: const Size.fromHeight(50),
+            ),
+            onPressed: () => Navigator.pop(context, widget.data),
+            child: Text(orb == null ? 'Drop it in' : 'Open it'),
           ),
-          onPressed: () => Navigator.pop(context, true),
-          child: const Text('Open it'),
-        ),
-        TextButton(
-          style: TextButton.styleFrom(foregroundColor: ink),
-          onPressed: () => Navigator.pop(context, false),
-          child: const Text('Not today'),
-        ),
-      ],
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: ink),
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Not today'),
+          ),
+        ],
+      ),
     );
   }
 }

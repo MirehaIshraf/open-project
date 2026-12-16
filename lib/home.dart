@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -13,6 +12,7 @@ import 'model.dart';
 import 'notifier.dart';
 import 'orb_sheet.dart';
 import 'posters.dart';
+import 'sketch_page.dart';
 import 'world.dart';
 
 class HomePage extends StatefulWidget {
@@ -85,13 +85,72 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (request == null || !mounted) return;
     widget.notifier!.tapped.value = null;
     final orb = _store.byId(request.orbId);
-    if (orb != null) unawaited(_showCard(orb, request.quote));
+    if (orb != null) unawaited(_showCards(orb, request.quote));
   }
 
-  Future<void> _showCard(Orb orb, String? quote) async {
-    final open = await showFlashCard(context, _store, orb, quote);
-    final current = _store.byId(orb.id);
-    if (open && mounted && current != null) await _open(current);
+  Future<void> _showCards(Orb orb, String? quote) async {
+    final first = CardData(orb: orb, words: quote);
+    final card = await showDeck(
+      context,
+      _store,
+      buildDeck(_store, _random, first: first),
+    );
+    if (card == null || !mounted) return;
+    if (card.orb case final chosen?) {
+      final current = _store.byId(chosen.id);
+      if (current != null) await _open(current);
+      return;
+    }
+    final now = DateTime.now();
+    final kept = Orb(
+      id: BucketStore.newId(),
+      title: card.words!,
+      kind: OrbKind.random,
+      quotes: [card.words!],
+      poster: card.art,
+      createdAt: now,
+      touchedAt: now,
+    );
+    _store.put(kept);
+    await _askFor(kept);
+  }
+
+  Future<void> _askFor(Orb orb) async {
+    final warning = await widget.notifier?.askFor(orb);
+    if (warning == null || !mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(warning)));
+  }
+
+  Future<void> _add() async {
+    final dropped = await showOrbSheet(context, _store);
+    if (dropped != null) await _askFor(dropped);
+  }
+
+  /// Draw first, think later: a sketch becomes its own ball.
+  Future<void> _sketch() async {
+    final bytes = await openSketchpad(context);
+    if (bytes == null) return;
+    try {
+      final picture = await _store.addSketch(bytes);
+      final now = DateTime.now();
+      _store.put(
+        Orb(
+          id: BucketStore.newId(),
+          title: 'Sketch',
+          kind: OrbKind.random,
+          attachments: [picture],
+          createdAt: now,
+          touchedAt: now,
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('The sketch could not be kept.')),
+      );
+    }
   }
 
   void _listen() {
@@ -162,32 +221,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final quote = quotes.isEmpty
         ? null
         : quotes[_random.nextInt(quotes.length)];
-    final open = await showFlashCard(context, _store, pick, quote);
+    await _showCards(pick, quote);
     _world.chosenId = null;
     _choosing = false;
-    final current = _store.byId(pick.id);
-    if (open && mounted && current != null) await _open(current);
   }
 
   Future<void> _open(Orb orb) async {
     // Opening an orb is attention, and attention brings its light back.
     final fresh = orb.copyWith(touchedAt: DateTime.now());
     if (!orb.isDone) _store.put(fresh);
-    await _edit(fresh);
-  }
-
-  Future<void> _edit([Orb? orb]) async {
-    final saved = await showOrbSheet(context, _store, orb);
-    if (saved == null) return;
-    // Only ask the phone for permissions when something new needs them.
-    String wants(Orb? o) =>
-        jsonEncode([o?.reminder?.toJson(), o?.quotes ?? []]);
-    if (wants(saved) == wants(orb)) return;
-    final warning = await widget.notifier?.askFor(saved);
-    if (warning == null || !mounted) return;
-    ScaffoldMessenger.of(
+    await showOrbSheet(
       context,
-    ).showSnackBar(SnackBar(content: Text(warning)));
+      _store,
+      orb: fresh,
+      askFor: widget.notifier?.askFor,
+    );
   }
 
   void _launch(Orb orb) {
@@ -229,8 +277,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      IgnorePointer(
-                        child: Text('Bucket', style: text.headlineMedium),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          IgnorePointer(
+                            child: Text('Bucket', style: text.headlineMedium),
+                          ),
+                          IconButton(
+                            tooltip: 'See everything as a list',
+                            color: paper,
+                            icon: const Icon(
+                              Icons.format_list_bulleted_rounded,
+                            ),
+                            onPressed: () => Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) =>
+                                    ListPage(store: _store, onOpen: _open),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                       IgnorePointer(
                         child: Text(
@@ -270,19 +336,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               shape: const CircleBorder(),
                               backgroundColor: paper,
                               foregroundColor: ink,
-                              onPressed: _edit,
+                              onPressed: _add,
                               child: const Icon(Icons.add_rounded, size: 36),
                             ),
                           ),
                           _GlassButton(
-                            tooltip: 'See everything as a list',
-                            icon: Icons.format_list_bulleted_rounded,
-                            onPressed: () => Navigator.of(context).push(
-                              MaterialPageRoute<void>(
-                                builder: (_) =>
-                                    ListPage(store: _store, onOpen: _open),
-                              ),
-                            ),
+                            tooltip: 'Sketch something',
+                            icon: Icons.draw_rounded,
+                            onPressed: _sketch,
                           ),
                         ],
                       ),

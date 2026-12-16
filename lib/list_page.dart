@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'model.dart';
+import 'orb_sheet.dart';
 import 'posters.dart';
 
 /// Everything as a plain list, for when you want to find something fast.
@@ -32,18 +33,12 @@ class _ListPageState extends State<ListPage> {
             onSelectionChanged: (s) => setState(() => _sky = s.first),
           ),
           const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            children: [
-              for (final k in OrbKind.values)
-                FilterChip(
-                  label: Text(k.label),
-                  avatar: Icon(k.icon, size: 18, color: k.color),
-                  showCheckmark: false,
-                  selected: _kind == k,
-                  onSelected: (on) => setState(() => _kind = on ? k : null),
-                ),
-            ],
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: KindPills(
+              selected: _kind,
+              onTap: (k) => setState(() => _kind = _kind == k ? null : k),
+            ),
           ),
           Expanded(
             child: ListenableBuilder(
@@ -81,7 +76,7 @@ class _ListPageState extends State<ListPage> {
                           borderRadius: BorderRadius.circular(10),
                           child: SizedBox.square(
                             dimension: 46,
-                            child: PosterView(posterOf(o)),
+                            child: OrbArt(store: widget.store, orb: o),
                           ),
                         ),
                         title: Text(

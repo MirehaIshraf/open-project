@@ -1,10 +1,16 @@
 import 'dart:io';
+import 'dart:math';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:open_project/alarm_sheet.dart';
+import 'package:open_project/faces.dart';
+import 'package:open_project/flash_card.dart';
 import 'package:open_project/main.dart';
 import 'package:open_project/model.dart';
 import 'package:open_project/notifier.dart';
+import 'package:open_project/thoughts.dart';
 import 'package:open_project/world.dart';
 
 Orb orb(String id, {String title = 'Orb', DateTime? touched}) => Orb(
@@ -175,7 +181,7 @@ void main() {
       orb('a').copyWith(
         quotes: ['Go'],
         isHeart: true,
-        poster: PosterArt.voyage,
+        poster: () => PosterArt.voyage,
         reminder: () => const Reminder(hour: 7, minute: 5, days: {1, 4}),
       ),
     );
@@ -221,15 +227,32 @@ void main() {
       for (var x = world.cx - 130; x < world.cx + 130; x += 20) {
         await tester.tapAt(Offset(x, y));
         await run(30);
-        if (find.text('Save').evaluate().isNotEmpty) {
+        if (find.text('I did it').evaluate().isNotEmpty) {
           spot = Offset(x, y);
           break;
         }
       }
     }
     expect(spot, isNotNull);
-    await tester.tap(find.text('Save'));
+    // Changes are kept without saving.
+    await tester.enterText(find.byType(TextField).first, 'Touch the sea');
+    expect(store.inBucket.single.title, 'Touch the sea');
+    await tester.tap(find.text('Random'));
+    expect(store.inBucket.single.kind, OrbKind.random);
+    final before = store.inBucket.single.poster;
+    await tester.drag(
+      find.byType(PageView),
+      Offset(before == PosterArt.values.last ? 300 : -300, 0),
+    );
     await run(40);
+    expect(store.inBucket.single.poster, isNot(before));
+    await tester.ensureVisible(find.text('Quote'));
+    await tester.tap(find.text('Quote'));
+    await run(5);
+    await tester.enterText(find.byType(TextField).last, 'Go slowly');
+    await tester.tapAt(const Offset(200, 10));
+    await run(60);
+    expect(store.inBucket.single.quotes, ['Go slowly']);
 
     final press = await tester.startGesture(spot!);
     await run(80);
@@ -239,5 +262,55 @@ void main() {
     await tester.tap(find.text('Undo'));
     await run(10);
     expect(store.inBucket, hasLength(1));
+  });
+
+  test('one-tap alarms are always still to come', () {
+    for (var hour = 0; hour < 24; hour++) {
+      final now = DateTime(2026, 12, 31, hour, 30);
+      final moments = quickMoments(now);
+      for (final (label, r) in moments) {
+        if (r.days.isNotEmpty) continue;
+        final d = r.date!;
+        final at = DateTime(d.year, d.month, d.day, r.hour, r.minute);
+        expect(at.isAfter(now), isTrue, reason: '$label at $hour:30');
+      }
+      expect(moments.any((m) => m.$1 == 'Tonight'), hour < 20);
+    }
+  });
+
+  test('the deck starts with the given card and repeats nothing', () {
+    final store = MemoryStore(dir);
+    final mine = orb('a').copyWith(quotes: ['One', 'Two']);
+    store.put(mine);
+    final deck = buildDeck(
+      store,
+      Random(1),
+      first: CardData(orb: mine, words: 'One'),
+    );
+    expect(deck.first.words, 'One');
+    expect(deck, hasLength(thoughts.length + 2));
+    expect({for (final c in deck) c.words}, hasLength(deck.length));
+  });
+
+  testWidgets('plans have different faces', (tester) async {
+    final seen = <String>{};
+    await tester.runAsync(() async {
+      for (var i = 0; i < 12; i++) {
+        final recorder = ui.PictureRecorder();
+        final canvas = Canvas(recorder)..translate(40, 40);
+        paintFace(
+          canvas,
+          40,
+          id: '${1734300000000000 + i * 7919131}',
+          mood: Mood.calm,
+          blink: false,
+          gaze: Offset.zero,
+        );
+        final image = await recorder.endRecording().toImage(80, 80);
+        final bytes = await image.toByteData();
+        seen.add(bytes!.buffer.asUint8List().join(','));
+      }
+    });
+    expect(seen, hasLength(12));
   });
 }

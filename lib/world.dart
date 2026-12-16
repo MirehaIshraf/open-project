@@ -28,12 +28,26 @@ class Flight {
   double t = 0;
 }
 
+class Meteor {
+  Meteor(this.from, this.velocity, this.life, this.size, this.t);
+  final Offset from;
+  final Offset velocity;
+  final double life;
+  final double size;
+
+  /// Seconds since it appeared; negative while it waits its turn.
+  double t;
+}
+
 /// Circle physics inside a bucket shaped like an upside-down cut cone.
 class BucketWorld extends ChangeNotifier {
   Size size = Size.zero;
   final List<Body> bodies = [];
   final List<Flight> flights = [];
   List<Orb> stars = const [];
+  final List<Meteor> meteors = [];
+  double _nextMeteor = 1.2;
+  double _nextShower = 22;
 
   /// Gravity direction, 1 = normal. Updated by the phone's tilt.
   Offset gravity = const Offset(0, 1);
@@ -77,7 +91,11 @@ class BucketWorld extends ChangeNotifier {
         return false;
       }
       final star = done[b.orb.id];
-      if (star != null) flights.add(Flight(star, b.pos, b.r));
+      if (star != null) {
+        flights.add(Flight(star, b.pos, b.r));
+        // The sky celebrates when it arrives.
+        shower(9, after: 0.9);
+      }
       if (identical(dragged, b)) dragged = null;
       return true;
     });
@@ -98,7 +116,7 @@ class BucketWorld extends ChangeNotifier {
   void _resize() {
     if (size == Size.zero || bodies.isEmpty) return;
     final area = (topHalf + bottomHalf) * (bottom - top);
-    final base = sqrt(area * 0.5 / (pi * bodies.length)).clamp(9.0, 46.0);
+    final base = sqrt(area * 0.58 / (pi * bodies.length)).clamp(9.0, 60.0);
     for (final b in bodies) {
       b.r = base * (b.orb.attachments.isEmpty ? 0.9 : 1.05);
     }
@@ -138,6 +156,34 @@ class BucketWorld extends ChangeNotifier {
     );
   }
 
+  /// One falling star, from [at] or anywhere in the sky.
+  void meteor({Offset? at, double after = 0}) {
+    if (size == Size.zero || meteors.length > 40) return;
+    final angle = 0.32 + _random.nextDouble() * 0.28;
+    final speed = 260 + _random.nextDouble() * 320;
+    final from =
+        at ??
+        Offset(
+          size.width * (_random.nextDouble() * 1.1 - 0.25),
+          size.height * _random.nextDouble() * 0.3,
+        );
+    meteors.add(
+      Meteor(
+        from,
+        Offset(cos(angle), sin(angle)) * speed,
+        0.7 + _random.nextDouble() * 0.7,
+        0.8 + pow(_random.nextDouble(), 3) * 1.8,
+        -after,
+      ),
+    );
+  }
+
+  void shower(int count, {double after = 0}) {
+    for (var i = 0; i < count; i++) {
+      meteor(after: after + _random.nextDouble() * 1.8);
+    }
+  }
+
   void toss(String id) {
     chosenId = id;
     for (final b in bodies) {
@@ -162,6 +208,20 @@ class BucketWorld extends ChangeNotifier {
       _left -= _step;
       _advance();
     }
+    _nextMeteor -= frame;
+    if (_nextMeteor < 0) {
+      _nextMeteor = 1 + _random.nextDouble() * 2.6;
+      meteor();
+    }
+    _nextShower -= frame;
+    if (_nextShower < 0) {
+      _nextShower = 28 + _random.nextDouble() * 20;
+      shower(14);
+    }
+    for (final m in meteors) {
+      m.t += frame;
+    }
+    meteors.removeWhere((m) => m.t > m.life);
     for (final b in bodies) {
       b.squash *= exp(-frame * 9);
     }

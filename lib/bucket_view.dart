@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
+import 'faces.dart';
 import 'model.dart';
 import 'posters.dart';
 import 'world.dart';
@@ -80,14 +81,12 @@ class _BucketViewState extends State<BucketView>
     _world.sync(widget.store.inBucket, widget.store.inSky);
     final wanted = <String>{};
     for (final b in _world.bodies) {
-      for (final a in b.orb.attachments) {
-        if (a.kind != AttachmentKind.image) continue;
-        wanted.add(a.file);
-        if (!_photos.containsKey(a.file)) {
-          _photos[a.file] = null;
-          unawaited(_loadPhoto(a));
-        }
-        break;
+      final a = b.orb.poster == null ? b.orb.photo : null;
+      if (a == null) continue;
+      wanted.add(a.file);
+      if (!_photos.containsKey(a.file)) {
+        _photos[a.file] = null;
+        unawaited(_loadPhoto(a));
       }
     }
     _photos.removeWhere((file, image) {
@@ -168,7 +167,13 @@ class _BucketViewState extends State<BucketView>
     _release();
     if (!tapped) return;
     final orb = pressed?.orb ?? _world.hitStar(e.localPosition);
-    if (orb != null) widget.onOpen(orb);
+    if (orb != null) {
+      widget.onOpen(orb);
+    } else if (e.localPosition.dy < _world.top) {
+      // Touch the sky and something falls.
+      HapticFeedback.lightImpact();
+      _world.meteor(at: e.localPosition);
+    }
   }
 
   @override
@@ -224,6 +229,9 @@ class _BucketPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     _background(canvas, size);
     _sky(canvas);
+    for (final m in w.meteors) {
+      _meteor(canvas, m);
+    }
     _land(canvas, size);
     // Behind the bucket only: the balls stay clean and bright.
     Grain.paint(canvas, Offset.zero & size, strength: 0.55);
@@ -318,7 +326,6 @@ class _BucketPainter extends CustomPainter {
       );
     }
     _galaxy(canvas, size);
-    _shootingStar(canvas, size);
   }
 
   /// Galaxy stars as (distance, angle), in three sizes.
@@ -404,26 +411,36 @@ class _BucketPainter extends CustomPainter {
     }
   }
 
-  void _shootingStar(Canvas canvas, Size size) {
-    const every = 11.0;
-    final turn = w.time ~/ every;
-    final t = (w.time % every - 4) / 0.9;
-    if (t < 0 || t > 1) return;
-    final from = Offset(
-      size.width * (0.1 + 0.5 * ((turn * 0.618) % 1)),
-      size.height * (0.06 + 0.16 * ((turn * 0.382) % 1)),
-    );
-    final head = from + const Offset(190, 80) * t;
-    final tail = head - const Offset(70, 29.5) * sin(t * pi);
+  void _meteor(Canvas canvas, Meteor m) {
+    if (m.t <= 0) return;
+    final light = sin(pi * m.t / m.life).clamp(0.0, 1.0);
+    final head = m.from + m.velocity * m.t;
+    final tail = head - m.velocity * (0.1 + 0.2 * light);
     canvas.drawLine(
       tail,
       head,
       Paint()
-        ..strokeWidth = 1.8
+        ..strokeWidth = m.size * 1.5
         ..strokeCap = StrokeCap.round
-        ..shader = ui.Gradient.linear(tail, head + const Offset(0.1, 0), [
-          const Color(0x00FFFFFF),
-          Color.fromRGBO(255, 255, 255, sin(t * pi)),
+        ..shader = ui.Gradient.linear(
+          tail,
+          head,
+          [
+            const Color(0x00EDBB55),
+            Color.fromRGBO(255, 190, 150, 0.45 * light),
+            Color.fromRGBO(255, 250, 240, light),
+          ],
+          [0, 0.6, 1],
+        ),
+    );
+    final glow = m.size * 6;
+    canvas.drawCircle(
+      head,
+      glow,
+      Paint()
+        ..shader = ui.Gradient.radial(head, glow, [
+          Color.fromRGBO(255, 240, 220, 0.7 * light),
+          const Color(0x00FFF0DC),
         ]),
     );
   }
@@ -572,6 +589,21 @@ class _BucketPainter extends CustomPainter {
     final r = b.r * (1 + 0.12 * charge + 0.07 * beat);
     final halo = r * (1.32 + charge + 0.35 * beat + (chosen ? 0.5 : 0));
 
+    if (b.vel.dy > 420 && b.pos.dy < w.top) {
+      // New arrivals fall in like meteors.
+      final tail = b.pos - b.vel * 0.16;
+      canvas.drawLine(
+        tail,
+        b.pos,
+        Paint()
+          ..strokeWidth = r * 1.2
+          ..strokeCap = StrokeCap.round
+          ..shader = ui.Gradient.linear(tail, b.pos, [
+            color.withValues(alpha: 0),
+            color.withValues(alpha: 0.6),
+          ]),
+      );
+    }
     canvas.save();
     canvas.translate(b.pos.dx, b.pos.dy);
     canvas.drawCircle(
@@ -595,47 +627,62 @@ class _BucketPainter extends CustomPainter {
       canvas.rotate(-a);
     }
 
-    final dark = Color.lerp(color, ink, 0.78)!;
     final ball = Rect.fromCircle(center: Offset.zero, radius: r);
     canvas.drawCircle(Offset.zero, r, Paint()..color = color);
     canvas.save();
     canvas.clipPath(Path()..addOval(ball));
     canvas.rotate(w.faceAngle);
     final photo = _photoOf(orb);
-    if (photo == null) {
-      paintBallMotif(canvas, r, posterOf(orb), paper, ink);
-    } else {
-      final side = min(photo.width, photo.height).toDouble();
+    final picture = photo ?? PosterPrints.of(posterOf(orb));
+    if (picture != null) {
+      final side = min(picture.width, picture.height).toDouble();
       canvas.drawImageRect(
-        photo,
+        picture,
         Rect.fromCenter(
-          center: Offset(photo.width / 2, photo.height / 2),
+          center: Offset(picture.width / 2, picture.height / 2),
           width: side,
           height: side,
         ),
-        ball,
+        // Sits a little high, above the name.
+        Rect.fromCircle(center: Offset(0, -r * 0.16), radius: r * 1.16),
         Paint()
           ..filterQuality = FilterQuality.medium
-          ..color = Color.fromRGBO(0, 0, 0, 0.35 + 0.65 * glow),
+          ..color = Color.fromRGBO(0, 0, 0, 0.4 + 0.6 * glow),
       );
     }
     final labelled = b.r > 21;
     if (labelled) {
       canvas.drawPath(
         Path()
-          ..moveTo(-r, r * 0.12)
-          ..quadraticBezierTo(-r * 0.2, -r * 0.06, r, r * 0.14)
+          ..moveTo(-r, r * 0.2)
+          ..quadraticBezierTo(-r * 0.2, r * 0.02, r, r * 0.22)
           ..lineTo(r, r)
           ..lineTo(-r, r)
           ..close(),
-        Paint()..color = dark,
+        Paint()..color = color,
       );
       _label(canvas, b);
     }
     if (photo == null) {
       canvas.save();
-      canvas.translate(0, labelled ? -r * 0.32 : 0);
-      _face(canvas, b, r, glow, held);
+      canvas.translate(0, labelled ? -r * 0.24 : 0);
+      // Small enough to leave the poster around it in view.
+      canvas.scale(labelled ? 0.72 : 0.9);
+      paintFace(
+        canvas,
+        r,
+        id: orb.id,
+        mood: held
+            ? Mood.held
+            : w.gravity.dy < -0.2 || b.vel.distance > 520
+            ? Mood.wild
+            : glow < 0.5
+            ? Mood.asleep
+            : Mood.calm,
+        blink: (w.time + b.seed) % 4.3 < 0.13,
+        gaze: _gaze(b),
+        blush: orb.isHeart,
+      );
       canvas.restore();
     }
     canvas.restore();
@@ -668,71 +715,6 @@ class _BucketPainter extends CustomPainter {
     }
   }
 
-  void _face(Canvas canvas, Body b, double r, double glow, bool held) {
-    const ink = Color(0xFF1A1B3D);
-    final fill = Paint()..color = ink;
-    final line = Paint()
-      ..color = ink
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..strokeWidth = r * 0.07;
-    final wild = w.gravity.dy < -0.2 || b.vel.distance > 520;
-    final asleep = glow < 0.5 && !wild && !held;
-
-    for (final side in const [-1.0, 1.0]) {
-      final eye = Offset(side * r * 0.27, -r * 0.16);
-      canvas.drawOval(
-        Rect.fromCenter(
-          center: Offset(side * r * 0.45, r * 0.03),
-          width: r * 0.2,
-          height: r * 0.11,
-        ),
-        Paint()..color = Color.fromRGBO(255, 90, 120, 0.3 * glow),
-      );
-      final lid = Rect.fromCenter(
-        center: eye,
-        width: r * 0.22,
-        height: r * 0.18,
-      );
-      if (held) {
-        canvas.drawArc(lid, pi, pi, false, line);
-      } else if (asleep) {
-        canvas.drawArc(lid, 0, pi, false, line);
-      } else if (wild) {
-        canvas.drawCircle(eye, r * 0.15, Paint()..color = Colors.white);
-        canvas.drawCircle(eye + _gaze(b) * (r * 0.05), r * 0.08, fill);
-      } else if ((w.time + b.seed) % 4.3 < 0.13) {
-        canvas.drawLine(lid.centerLeft, lid.centerRight, line);
-      } else {
-        canvas.drawOval(
-          Rect.fromCenter(
-            center: eye + _gaze(b) * (r * 0.05),
-            width: r * 0.14,
-            height: r * 0.2,
-          ),
-          fill,
-        );
-      }
-    }
-
-    final mouth = Offset(0, r * 0.04);
-    if (wild) {
-      canvas.drawOval(
-        Rect.fromCenter(center: mouth, width: r * 0.2, height: r * 0.24),
-        fill,
-      );
-    } else {
-      final width = r * (held || b.orb.isHeart ? 0.34 : 0.22);
-      canvas.drawArc(
-        Rect.fromCenter(center: mouth, width: width, height: width * 0.8),
-        0.15 * pi,
-        0.7 * pi,
-        false,
-        line,
-      );
-    }
-  }
-
   /// Looks at the ball being dragged, or else drifts around.
   Offset _gaze(Body b) {
     final target = w.dragged;
@@ -750,10 +732,8 @@ class _BucketPainter extends CustomPainter {
   }
 
   ui.Image? _photoOf(Orb o) {
-    for (final a in o.attachments) {
-      if (a.kind == AttachmentKind.image) return photos[a.file];
-    }
-    return null;
+    final photo = o.poster == null ? o.photo : null;
+    return photo == null ? null : photos[photo.file];
   }
 
   void _label(Canvas canvas, Body b) {
@@ -770,7 +750,7 @@ class _BucketPainter extends CustomPainter {
             fontSize: b.r * 0.29,
             height: 1.05,
             fontWeight: FontWeight.w700,
-            color: paper,
+            color: ink,
           ),
         ),
         textAlign: TextAlign.center,
@@ -782,7 +762,7 @@ class _BucketPainter extends CustomPainter {
     }
     painter.paint(
       canvas,
-      Offset(-painter.width / 2, b.r * 0.43 - painter.height / 2),
+      Offset(-painter.width / 2, b.r * 0.49 - painter.height / 2),
     );
   }
 

@@ -94,6 +94,7 @@ class Notifier {
   bool _ready = false;
   bool _running = false;
   bool _dirty = false;
+  Timer? _settle;
 
   /// The flashcard a tapped notification asks for.
   final tapped = ValueNotifier<({String orbId, String? quote})?>(null);
@@ -124,7 +125,11 @@ class Notifier {
         _onTap(launch!.notificationResponse?.payload);
       }
       _ready = true;
-      store.addListener(sync);
+      // Typing changes the store on every letter; wait for a pause.
+      store.addListener(() {
+        _settle?.cancel();
+        _settle = Timer(const Duration(milliseconds: 500), sync);
+      });
       await sync();
     } catch (e) {
       // The bucket must still open when notifications are unavailable.

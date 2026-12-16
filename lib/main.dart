@@ -24,6 +24,7 @@ Future<void> main() async {
   await store.load();
   final notifier = Notifier(store);
   runApp(BucketApp(store: store, notifier: notifier));
+  await PosterPrints.load();
   await notifier.start();
 }
 
