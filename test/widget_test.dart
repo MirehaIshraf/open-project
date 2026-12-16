@@ -175,6 +175,7 @@ void main() {
       orb('a').copyWith(
         quotes: ['Go'],
         isHeart: true,
+        poster: PosterArt.voyage,
         reminder: () => const Reminder(hour: 7, minute: 5, days: {1, 4}),
       ),
     );
@@ -184,6 +185,7 @@ void main() {
     final o = again.inBucket.single;
     expect(o.quotes, ['Go']);
     expect(o.isHeart, isTrue);
+    expect(o.poster, PosterArt.voyage);
     expect(o.reminder!.days, {1, 4});
     expect(o.reminder!.minute, 5);
   });
@@ -210,6 +212,7 @@ void main() {
     await tester.tap(find.text('Drop it in'));
     await run(240);
     expect(store.inBucket.single.title, 'See the sea');
+    expect(store.inBucket.single.poster, isNotNull);
 
     // A single orb comes to rest on the floor of the bucket.
     final world = BucketWorld()..layout(const Size(400, 850));

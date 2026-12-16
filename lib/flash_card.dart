@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'attachments.dart';
 import 'model.dart';
+import 'posters.dart';
 
 /// Lifts a card out of the bucket. Returns true when the orb should open.
 Future<bool> showFlashCard(
@@ -68,7 +69,7 @@ class _FlashCardState extends State<FlashCard> {
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 360),
           child: AspectRatio(
-            aspectRatio: 0.74,
+            aspectRatio: 0.68,
             child: TweenAnimationBuilder<double>(
               tween: Tween(end: _flipped ? 1 : 0),
               duration: const Duration(milliseconds: 550),
@@ -91,51 +92,70 @@ class _FlashCardState extends State<FlashCard> {
   }
 
   Widget _side(BuildContext context, bool back) {
-    final color = widget.orb.kind.color;
     return Material(
-      color: Color.lerp(Colors.white, color, back ? 0.1 : 0.28),
-      borderRadius: BorderRadius.circular(28),
+      color: paper,
+      borderRadius: BorderRadius.circular(22),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: () => setState(() => _flipped = !_flipped),
-        child: Padding(
-          padding: const EdgeInsets.all(26),
-          child: back ? _back(context) : _front(context),
-        ),
+        child: back
+            ? Padding(
+                padding: const EdgeInsets.fromLTRB(26, 26, 26, 18),
+                child: _back(context),
+              )
+            : _front(context),
       ),
     );
   }
 
-  static const _ink = Color(0xFF1A1B3D);
-
+  /// A printed poster: art with a paper margin, and your words beneath.
   Widget _front(BuildContext context) {
     final text = Theme.of(context).textTheme;
-    final quote = widget.quote;
-    return Column(
-      children: [
-        Icon(
-          quote == null ? widget.orb.kind.icon : Icons.format_quote_rounded,
-          size: 40,
-          color: _ink,
-        ),
-        Expanded(
-          child: Center(
-            child: SingleChildScrollView(
-              child: Text(
-                quote ?? widget.orb.title,
-                textAlign: TextAlign.center,
-                style: text.headlineSmall?.copyWith(color: _ink, height: 1.35),
+    final words = widget.quote ?? widget.orb.title;
+    final size = switch (words.length) {
+      < 45 => 27.0,
+      < 100 => 22.0,
+      _ => 18.0,
+    };
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 16),
+      child: Column(
+        children: [
+          Expanded(
+            flex: 62,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: PosterView(posterOf(widget.orb)),
+            ),
+          ),
+          Expanded(
+            flex: 38,
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                child: Text(
+                  words,
+                  textAlign: TextAlign.center,
+                  style: text.headlineSmall?.copyWith(
+                    color: ink,
+                    fontSize: size,
+                    height: 1.25,
+                  ),
+                ),
               ),
             ),
           ),
-        ),
-        Text(
-          'Tap to turn',
-          style: text.labelMedium?.copyWith(
-            color: _ink.withValues(alpha: 0.65),
+          Text(
+            'Tap to turn',
+            style: text.labelMedium?.copyWith(
+              color: ink.withValues(alpha: 0.7),
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -162,10 +182,7 @@ class _FlashCardState extends State<FlashCard> {
                   Text(
                     orb.title,
                     textAlign: TextAlign.center,
-                    style: text.headlineSmall?.copyWith(
-                      color: _ink,
-                      fontWeight: FontWeight.w600,
-                    ),
+                    style: text.headlineSmall?.copyWith(color: ink),
                   ),
                   const SizedBox(height: 14),
                   Text(
@@ -173,12 +190,12 @@ class _FlashCardState extends State<FlashCard> {
                         ? 'You started this $when, and you did it.'
                         : 'You dropped this in $when.\nWhat is one tiny step?',
                     textAlign: TextAlign.center,
-                    style: text.bodyLarge?.copyWith(color: _ink),
+                    style: text.bodyLarge?.copyWith(color: ink),
                   ),
                   if (voice.isNotEmpty) ...[
                     const SizedBox(height: 16),
                     Material(
-                      color: _ink,
+                      color: ink,
                       borderRadius: BorderRadius.circular(16),
                       child: AttachmentTile(
                         attachment: voice.last,
@@ -193,7 +210,7 @@ class _FlashCardState extends State<FlashCard> {
         ),
         FilledButton(
           style: FilledButton.styleFrom(
-            backgroundColor: _ink,
+            backgroundColor: ink,
             foregroundColor: Colors.white,
             minimumSize: const Size.fromHeight(50),
           ),
@@ -201,7 +218,7 @@ class _FlashCardState extends State<FlashCard> {
           child: const Text('Open it'),
         ),
         TextButton(
-          style: TextButton.styleFrom(foregroundColor: _ink),
+          style: TextButton.styleFrom(foregroundColor: ink),
           onPressed: () => Navigator.pop(context, false),
           child: const Text('Not today'),
         ),

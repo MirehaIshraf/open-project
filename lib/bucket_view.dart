@@ -9,6 +9,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import 'model.dart';
+import 'posters.dart';
 import 'world.dart';
 
 const _holdStart = 0.25;
@@ -223,6 +224,9 @@ class _BucketPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     _background(canvas, size);
     _sky(canvas);
+    _land(canvas, size);
+    // Behind the bucket only: the balls stay clean and bright.
+    Grain.paint(canvas, Offset.zero & size, strength: 0.55);
 
     final rimH = w.topHalf * 0.22 * (0.85 + 0.3 * w.gravity.dy.clamp(0, 1));
     final rim = Rect.fromCenter(
@@ -257,8 +261,8 @@ class _BucketPainter extends CustomPainter {
       inside,
       Paint()
         ..shader = ui.Gradient.linear(rim.topCenter, base.bottomCenter, [
-          const Color(0x22000010),
-          const Color(0x66000010),
+          const Color(0x99141433),
+          const Color(0xCC141433),
         ]),
     );
     canvas.drawArc(
@@ -289,8 +293,13 @@ class _BucketPainter extends CustomPainter {
         ..shader = ui.Gradient.linear(
           Offset.zero,
           Offset(0, size.height),
-          const [Color(0xFF05060F), Color(0xFF0B0F26), Color(0xFF1B1E48)],
-          const [0, 0.55, 1],
+          const [
+            Color(0xFF0B0D22),
+            Color(0xFF20204D),
+            Color(0xFF6B3A5E),
+            Color(0xFFD97B50),
+          ],
+          const [0, 0.36, 0.58, 0.75],
         ),
     );
     // Two layers of dust that slide at different speeds as the phone tilts.
@@ -299,7 +308,7 @@ class _BucketPainter extends CustomPainter {
       final x = (i * 0.618034) % 1 * size.width;
       final p = Offset(
         (x + w.gravity.dx * (near ? 14 : 5)) % size.width,
-        size.height * ((i * 0.7548777) % 1),
+        size.height * 0.6 * ((i * 0.7548777) % 1),
       );
       final twinkle = 0.5 + 0.5 * sin(w.time * 0.9 + i * 1.7);
       canvas.drawCircle(
@@ -450,39 +459,95 @@ class _BucketPainter extends CustomPainter {
     );
   }
 
+  /// Dunes under the sky, and someone small looking up at it all.
+  void _land(Canvas canvas, Size size) {
+    final width = size.width, h = size.height;
+    final slide = w.gravity.dx * 4;
+    Path dune(double left, double c1, double c2, double right) => Path()
+      ..moveTo(-10, h * left)
+      ..cubicTo(
+        width * 0.3,
+        h * c1,
+        width * 0.62,
+        h * c2,
+        width + 10,
+        h * right,
+      )
+      ..lineTo(width + 10, h)
+      ..lineTo(-10, h)
+      ..close();
+    canvas.save();
+    canvas.translate(slide, 0);
+    canvas.drawPath(
+      dune(0.735, 0.70, 0.75, 0.715),
+      Paint()..color = const Color(0xFFB4513B),
+    );
+    paintFigure(
+      canvas,
+      Offset(width * 0.93, h * 0.724),
+      30,
+      shadow: const Offset(-1.2, 0.5),
+    );
+    canvas.restore();
+    canvas.drawPath(
+      dune(0.765, 0.80, 0.735, 0.785),
+      Paint()..color = const Color(0xFF7A3346),
+    );
+    canvas.drawPath(
+      dune(0.90, 0.845, 0.885, 0.86),
+      Paint()..color = const Color(0xFF2A1B38),
+    );
+  }
+
   void _shadow(Canvas canvas, Rect base) {
-    final tilt = w.gravity.dx * 18;
-    canvas.drawOval(
-      Rect.fromCenter(
-        center: base.center + Offset(tilt, base.height * 0.62),
-        width: base.width * 1.35,
-        height: base.height * 0.9,
-      ),
+    // One long shadow, thrown by the light on the horizon.
+    final y = base.bottom + _foot - 4;
+    canvas.drawPath(
+      Path()
+        ..moveTo(base.left + 12, y - 8)
+        ..lineTo(base.right - 8, y - 12)
+        ..lineTo(base.right + base.width * 0.42, y + 14)
+        ..lineTo(base.right + base.width * 0.1, y + 26)
+        ..close(),
       Paint()
-        ..color = const Color(0x99000008)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 18),
+        ..color = const Color(0x70140C22)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3),
     );
   }
 
   void _handle(Canvas canvas, Rect rim) {
     final sway = w.gravity.dx * 30;
     final rise = w.topHalf * 0.95 * (w.gravity.dy < 0 ? 0.8 : 1);
+    final path = Path()
+      ..moveTo(rim.left + 2, w.top)
+      ..cubicTo(
+        rim.left + 10 + sway,
+        w.top - rise,
+        rim.right - 10 + sway,
+        w.top - rise,
+        rim.right - 2,
+        w.top,
+      );
+    final wire = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = 2.5
+      ..color = paper.withValues(alpha: 0.75);
+    canvas.drawPath(path, wire);
+    // A turned wooden grip.
+    final metric = path.computeMetrics().first;
+    final grip = metric.extractPath(metric.length * 0.41, metric.length * 0.59);
     canvas.drawPath(
-      Path()
-        ..moveTo(rim.left, w.top)
-        ..cubicTo(
-          rim.left + 10 + sway,
-          w.top - rise,
-          rim.right - 10 + sway,
-          w.top - rise,
-          rim.right,
-          w.top,
-        ),
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeCap = StrokeCap.round
+      grip,
+      wire
+        ..strokeWidth = 10
+        ..color = const Color(0xFFB4513B),
+    );
+    canvas.drawPath(
+      grip.shift(const Offset(0, -2.5)),
+      wire
         ..strokeWidth = 2
-        ..color = const Color(0x66FFFFFF),
+        ..color = const Color(0xFFEDA27F),
     );
   }
 
@@ -501,7 +566,7 @@ class _BucketPainter extends CustomPainter {
     final beat = orb.isHeart ? _heartbeat(w.time) : 0.0;
     final color = Color.lerp(
       const Color(0xFF5E6384),
-      orb.isHeart ? const Color(0xFFFF6B8B) : orb.kind.color,
+      orb.isHeart ? const Color(0xFFF2849A) : orb.kind.color,
       0.2 + 0.8 * glow,
     )!;
     final r = b.r * (1 + 0.12 * charge + 0.07 * beat);
@@ -530,29 +595,17 @@ class _BucketPainter extends CustomPainter {
       canvas.rotate(-a);
     }
 
-    final light = Offset(-r * 0.3, -r * 0.4);
-    canvas.drawCircle(
-      Offset.zero,
-      r,
-      Paint()
-        ..shader = ui.Gradient.radial(
-          light,
-          r * 1.7,
-          [
-            Color.lerp(color, Colors.white, 0.38)!,
-            color,
-            Color.lerp(color, const Color(0xFF20204E), 0.38)!,
-          ],
-          [0, 0.5, 1],
-        ),
-    );
-
+    final dark = Color.lerp(color, ink, 0.78)!;
+    final ball = Rect.fromCircle(center: Offset.zero, radius: r);
+    canvas.drawCircle(Offset.zero, r, Paint()..color = color);
+    canvas.save();
+    canvas.clipPath(Path()..addOval(ball));
+    canvas.rotate(w.faceAngle);
     final photo = _photoOf(orb);
-    if (photo != null) {
+    if (photo == null) {
+      paintBallMotif(canvas, r, posterOf(orb), paper, ink);
+    } else {
       final side = min(photo.width, photo.height).toDouble();
-      final frame = Rect.fromCircle(center: Offset.zero, radius: r * 0.92);
-      canvas.save();
-      canvas.clipPath(Path()..addOval(frame));
       canvas.drawImageRect(
         photo,
         Rect.fromCenter(
@@ -560,23 +613,44 @@ class _BucketPainter extends CustomPainter {
           width: side,
           height: side,
         ),
-        frame,
+        ball,
         Paint()
           ..filterQuality = FilterQuality.medium
           ..color = Color.fromRGBO(0, 0, 0, 0.35 + 0.65 * glow),
       );
-      canvas.restore();
-    } else {
+    }
+    final labelled = b.r > 21;
+    if (labelled) {
+      canvas.drawPath(
+        Path()
+          ..moveTo(-r, r * 0.12)
+          ..quadraticBezierTo(-r * 0.2, -r * 0.06, r, r * 0.14)
+          ..lineTo(r, r)
+          ..lineTo(-r, r)
+          ..close(),
+        Paint()..color = dark,
+      );
+      _label(canvas, b);
+    }
+    if (photo == null) {
       canvas.save();
-      canvas.rotate(w.faceAngle);
-      final labelled = b.r > 21;
-      canvas.save();
-      canvas.translate(0, labelled ? -r * 0.22 : r * 0.08);
-      _face(canvas, b, r * (labelled ? 0.9 : 1.15), glow, held);
-      canvas.restore();
-      if (labelled) _label(canvas, b);
+      canvas.translate(0, labelled ? -r * 0.32 : 0);
+      _face(canvas, b, r, glow, held);
       canvas.restore();
     }
+    canvas.restore();
+    // Light from the upper left, so the flat print still reads as a ball.
+    canvas.drawCircle(
+      Offset.zero,
+      r,
+      Paint()
+        ..shader = ui.Gradient.radial(
+          Offset(-r * 0.35, -r * 0.45),
+          r * 1.75,
+          const [Color(0x40FFFFFF), Color(0x00FFFFFF), Color(0x73140C22)],
+          const [0, 0.45, 1],
+        ),
+    );
     canvas.restore();
 
     if (charge > 0) {
@@ -696,47 +770,99 @@ class _BucketPainter extends CustomPainter {
             fontSize: b.r * 0.29,
             height: 1.05,
             fontWeight: FontWeight.w700,
-            color: const Color(0xFF1A1B3D),
+            color: paper,
           ),
         ),
         textAlign: TextAlign.center,
         textDirection: TextDirection.ltr,
         maxLines: 2,
         ellipsis: '…',
-      )..layout(maxWidth: b.r * 1.5);
+      )..layout(maxWidth: b.r * 1.45);
       _labels[b.orb.id] = (b.orb.title, b.r, painter);
     }
     painter.paint(
       canvas,
-      Offset(-painter.width / 2, b.r * 0.36 - painter.height / 2),
+      Offset(-painter.width / 2, b.r * 0.43 - painter.height / 2),
     );
   }
 
+  static const _foot = 26.0;
+
+  /// The slice of the bucket's front between two depths (0 = rim, 1 = floor).
+  Path _band(Rect rim, Rect base, double from, double to) {
+    Rect ring(double t) {
+      final extra = max(0.0, t - 1);
+      final r = Rect.lerp(rim, base, min(t, 1))!;
+      if (extra == 0) return r;
+      final drop = extra * (w.bottom - w.top);
+      return Rect.fromCenter(
+        center: r.center + Offset(0, drop),
+        width: r.width - drop * 0.38,
+        height: r.height,
+      );
+    }
+
+    final a = ring(from), b = ring(to);
+    return Path()
+      ..moveTo(a.left, a.center.dy)
+      ..arcTo(a, pi, -pi, false)
+      ..lineTo(b.right, b.center.dy)
+      ..arcTo(b, 0, pi, false)
+      ..close();
+  }
+
   void _glass(Canvas canvas, Path body, Rect rim, Rect base) {
+    final across = [Offset(rim.left, 0), Offset(rim.right, 0)];
     canvas.drawPath(
       body,
       Paint()
         ..shader = ui.Gradient.linear(
-          Offset(rim.left, 0),
-          Offset(rim.right, 0),
+          across[0],
+          across[1],
           const [
-            Color(0x38FFFFFF),
-            Color(0x0AFFFFFF),
-            Color(0x00FFFFFF),
-            Color(0x08FFFFFF),
-            Color(0x2EFFFFFF),
+            Color(0x4DF2E8D5),
+            Color(0x10F2E8D5),
+            Color(0x00F2E8D5),
+            Color(0x0CF2E8D5),
+            Color(0x40F2E8D5),
           ],
           const [0, 0.12, 0.5, 0.88, 1],
         ),
     );
+
+    // Painted bands: a thin pair under the rim, and a solid striped foot.
+    final end = 1 + _foot / (w.bottom - w.top);
+    final bands = [
+      (0.035, 0.07, const Color(0xFFEC7A5C)),
+      (0.085, 0.1, const Color(0xFFEDBB55)),
+      (1.0, 1 + (end - 1) * 0.36, paper),
+      (1 + (end - 1) * 0.36, 1 + (end - 1) * 0.7, const Color(0xFFEC7A5C)),
+      (1 + (end - 1) * 0.7, end, const Color(0xFF2F6F73)),
+    ];
+    for (final (from, to, color) in bands) {
+      canvas.drawPath(_band(rim, base, from, to), Paint()..color = color);
+    }
+    // Round the paint off with shade at both sides.
+    final shade = Paint()
+      ..shader = ui.Gradient.linear(
+        across[0],
+        across[1],
+        const [
+          Color(0x55181A33),
+          Color(0x00181A33),
+          Color(0x00181A33),
+          Color(0x88181A33),
+        ],
+        const [0.02, 0.3, 0.55, 0.98],
+      );
+    canvas.drawPath(_band(rim, base, 0.035, 0.1), shade);
+    canvas.drawPath(_band(rim, base, 1, end), shade);
+
     final edge = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
       ..strokeWidth = 1.5
-      ..color = const Color(0x55FFFFFF);
+      ..color = paper.withValues(alpha: 0.5);
     canvas.drawLine(rim.centerLeft, base.centerLeft, edge);
     canvas.drawLine(rim.centerRight, base.centerRight, edge);
-    canvas.drawArc(base, 0, pi, false, edge);
     canvas.drawArc(
       rim,
       0,
@@ -745,9 +871,13 @@ class _BucketPainter extends CustomPainter {
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeCap = StrokeCap.round
-        ..strokeWidth = 3.5
-        ..color = const Color(0xF2FFFFFF),
+        ..strokeWidth = 5
+        ..color = paper,
     );
+    for (final p in [rim.centerLeft, rim.centerRight]) {
+      canvas.drawCircle(p, 6, Paint()..color = const Color(0xFFEDBB55));
+      canvas.drawCircle(p, 2.2, Paint()..color = ink);
+    }
   }
 
   void _flight(Canvas canvas, Flight f) {

@@ -12,6 +12,7 @@ import 'list_page.dart';
 import 'model.dart';
 import 'notifier.dart';
 import 'orb_sheet.dart';
+import 'posters.dart';
 import 'world.dart';
 
 class HomePage extends StatefulWidget {
@@ -267,8 +268,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             child: FloatingActionButton(
                               tooltip: 'Add to bucket',
                               shape: const CircleBorder(),
-                              backgroundColor: Colors.white,
-                              foregroundColor: const Color(0xFF12162F),
+                              backgroundColor: paper,
+                              foregroundColor: ink,
                               onPressed: _edit,
                               child: const Icon(Icons.add_rounded, size: 36),
                             ),

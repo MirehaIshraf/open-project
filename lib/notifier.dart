@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -10,6 +11,7 @@ import 'package:timezone/data/latest_all.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
 
 import 'model.dart';
+import 'posters.dart';
 
 enum Repeat { never, daily, weekly }
 
@@ -193,16 +195,15 @@ class Notifier {
     return h;
   }
 
-  Future<void> _schedule(Alert a, bool exact) {
-    return _plugin.zonedSchedule(
+  Future<void> _schedule(Alert a, bool exact) async {
+    final details = a.isAlarm ? _alarm : await _quoteDetails(a);
+    await _plugin.zonedSchedule(
       id: _idOf(a),
       scheduledDate: tz.TZDateTime.from(a.when, tz.local),
       title: a.isAlarm ? a.orb.title : 'From you, to you',
       body: a.quote ?? 'What is one tiny step?',
       payload: jsonEncode({'id': a.orb.id, 'quote': a.quote}),
-      notificationDetails: NotificationDetails(
-        android: a.isAlarm ? _alarm : _quote,
-      ),
+      notificationDetails: NotificationDetails(android: details),
       androidScheduleMode: a.isAlarm && exact
           ? AndroidScheduleMode.exactAllowWhileIdle
           : AndroidScheduleMode.inexactAllowWhileIdle,
@@ -228,14 +229,46 @@ class Notifier {
     // FLAG_INSISTENT: keeps ringing until opened or swiped away.
     additionalFlags: Int32List.fromList([4]),
     timeoutAfter: 60000,
-    color: const Color(0xFF8E9BFF),
+    color: const Color(0xFFEC7A5C),
   );
 
-  static const _quote = AndroidNotificationDetails(
-    'quotes',
-    'Words from you',
-    channelDescription: 'One of your own quotes, at a surprise time each day',
-    styleInformation: BigTextStyleInformation(''),
-    color: Color(0xFF8E9BFF),
-  );
+  /// Posters are drawn once per design and kept as files for Android.
+  Future<String?> _posterFile(PosterArt art) async {
+    try {
+      final file = File('${store.root.path}/posters/v1-${art.name}.png');
+      if (!await file.exists()) {
+        await file.parent.create(recursive: true);
+        final bytes = await renderPoster(art, const Size(900, 450));
+        final tmp = File('${file.path}.tmp');
+        await tmp.writeAsBytes(bytes, flush: true);
+        await tmp.rename(file.path);
+      }
+      return file.path;
+    } catch (e) {
+      debugPrint('No poster for the notification: $e');
+      return null;
+    }
+  }
+
+  Future<AndroidNotificationDetails> _quoteDetails(Alert a) async {
+    final path = await _posterFile(posterOf(a.orb));
+    final picture = path == null ? null : FilePathAndroidBitmap(path);
+    final words = a.quote!;
+    return AndroidNotificationDetails(
+      'quotes',
+      'Words from you',
+      channelDescription: 'One of your own quotes, at a surprise time each day',
+      color: const Color(0xFFEC7A5C),
+      largeIcon: picture,
+      // A picture leaves room for one line; longer words get the space.
+      styleInformation: picture == null || words.length > 45
+          ? BigTextStyleInformation(words)
+          : BigPictureStyleInformation(
+              picture,
+              hideExpandedLargeIcon: true,
+              contentTitle: words,
+              summaryText: 'From you, to you',
+            ),
+    );
+  }
 }

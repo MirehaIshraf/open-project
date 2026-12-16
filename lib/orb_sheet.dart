@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -8,6 +9,7 @@ import 'package:record/record.dart';
 import 'alarm_sheet.dart';
 import 'attachments.dart';
 import 'model.dart';
+import 'posters.dart';
 
 /// Returns the orb when it was saved.
 Future<Orb?> showOrbSheet(BuildContext context, BucketStore store, [Orb? orb]) {
@@ -16,7 +18,7 @@ Future<Orb?> showOrbSheet(BuildContext context, BucketStore store, [Orb? orb]) {
     isScrollControlled: true,
     useSafeArea: true,
     showDragHandle: true,
-    backgroundColor: const Color(0xFF12162F),
+    backgroundColor: ink,
     builder: (_) => OrbSheet(store: store, orb: orb),
   );
 }
@@ -43,6 +45,11 @@ class _OrbSheetState extends State<OrbSheet> {
   late Reminder? _reminder = widget.orb?.reminder;
   late bool _heart = widget.orb?.isHeart ?? false;
   bool _writingQuote = false;
+
+  /// New orbs get a surprise poster; it can be changed.
+  late PosterArt _poster = widget.orb == null
+      ? PosterArt.values[Random().nextInt(PosterArt.values.length)]
+      : posterOf(widget.orb!);
 
   /// Files copied in during this visit; discarded if it is not saved.
   final List<Attachment> _added = [];
@@ -194,6 +201,11 @@ class _OrbSheetState extends State<OrbSheet> {
     });
   }
 
+  Future<void> _pickPoster() async {
+    final art = await pickPoster(context, _poster);
+    if (art != null && mounted) setState(() => _poster = art);
+  }
+
   Future<void> _setAlarm() async {
     final result = await showAlarmSheet(context, _reminder);
     if (result != null && mounted) {
@@ -233,6 +245,7 @@ class _OrbSheetState extends State<OrbSheet> {
             quotes: _quotes,
             reminder: _reminder,
             isHeart: _heart,
+            poster: _poster,
             createdAt: now,
             touchedAt: now,
           )
@@ -244,6 +257,7 @@ class _OrbSheetState extends State<OrbSheet> {
             quotes: _quotes,
             reminder: () => _reminder,
             isHeart: _heart,
+            poster: _poster,
             touchedAt: now,
           ));
     _store.put(orb);
@@ -316,15 +330,13 @@ class _OrbSheetState extends State<OrbSheet> {
                     avatar: Icon(
                       k.icon,
                       size: 18,
-                      color: _kind == k ? const Color(0xFF1E1440) : k.color,
+                      color: _kind == k ? ink : k.color,
                     ),
                     showCheckmark: false,
                     selected: _kind == k,
                     selectedColor: k.color,
                     labelStyle: TextStyle(
-                      color: _kind == k
-                          ? const Color(0xFF1E1440)
-                          : Colors.white,
+                      color: _kind == k ? ink : Colors.white,
                     ),
                     onSelected: (_) => setState(() => _kind = k),
                   ),
@@ -428,7 +440,12 @@ class _OrbSheetState extends State<OrbSheet> {
                   label: 'Audio',
                   onTap: _busy ? null : () => _pick(AttachmentKind.audio),
                 ),
-                const Spacer(),
+                _AddButton(
+                  icon: Icons.palette_rounded,
+                  label: 'Poster',
+                  picture: PosterView(_poster),
+                  onTap: _pickPoster,
+                ),
               ],
             ),
             if (_error != null)
@@ -446,7 +463,7 @@ class _OrbSheetState extends State<OrbSheet> {
               child: FilledButton(
                 style: FilledButton.styleFrom(
                   backgroundColor: _kind.color,
-                  foregroundColor: const Color(0xFF1E1440),
+                  foregroundColor: ink,
                   textStyle: text.titleMedium,
                 ),
                 onPressed: _busy ? null : _save,
@@ -523,8 +540,11 @@ class _AddButton extends StatelessWidget {
     required this.label,
     required this.onTap,
     this.active = false,
+    this.picture,
   });
 
+  /// Shown instead of the icon.
+  final Widget? picture;
   final IconData icon;
   final String label;
   final VoidCallback? onTap;
@@ -546,7 +566,11 @@ class _AddButton extends StatelessWidget {
                     ? const Color(0xFFFF6B6B)
                     : Colors.white.withValues(alpha: 0.1),
                 foregroundColor: Colors.white,
-                child: Icon(icon),
+                child: picture == null
+                    ? Icon(icon)
+                    : ClipOval(
+                        child: SizedBox.square(dimension: 50, child: picture),
+                      ),
               ),
               const SizedBox(height: 6),
               Text(label, style: Theme.of(context).textTheme.labelMedium),

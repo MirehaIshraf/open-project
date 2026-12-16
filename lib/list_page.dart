@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'model.dart';
+import 'posters.dart';
 
 /// Everything as a plain list, for when you want to find something fast.
 class ListPage extends StatefulWidget {
@@ -67,6 +68,7 @@ class _ListPageState extends State<ListPage> {
                     final o = orbs[i];
                     final count = o.attachments.length;
                     final details = [
+                      o.kind.label,
                       if (o.note.isNotEmpty) o.note.split('\n').first,
                       if (count > 0) '$count ${count == 1 ? 'file' : 'files'}',
                     ].join('  ·  ');
@@ -75,19 +77,23 @@ class _ListPageState extends State<ListPage> {
                       color: Colors.white.withValues(alpha: 0.07),
                       elevation: 0,
                       child: ListTile(
-                        leading: Icon(o.kind.icon, color: o.kind.color),
+                        leading: ClipRRect(
+                          borderRadius: BorderRadius.circular(10),
+                          child: SizedBox.square(
+                            dimension: 46,
+                            child: PosterView(posterOf(o)),
+                          ),
+                        ),
                         title: Text(
                           o.title,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                         ),
-                        subtitle: details.isEmpty
-                            ? null
-                            : Text(
-                                details,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
+                        subtitle: Text(
+                          details,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                         onTap: () => widget.onOpen(o),
                         trailing: IconButton(
                           tooltip: _sky ? 'Back to bucket' : 'Finish',

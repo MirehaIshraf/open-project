@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'model.dart';
+import 'posters.dart';
 
 const _dayNames = [
   'Monday',
@@ -46,7 +47,7 @@ Future<({Reminder? reminder})?> showAlarmSheet(
     useSafeArea: true,
     // Dragging belongs to the sun.
     enableDrag: false,
-    backgroundColor: const Color(0xFF12162F),
+    backgroundColor: ink,
     builder: (_) => _AlarmSheet(current: current),
   );
 }
@@ -188,9 +189,7 @@ class _AlarmSheetState extends State<_AlarmSheet> {
                         _dayNames[d - 1][0],
                         style: TextStyle(
                           fontWeight: FontWeight.w600,
-                          color: _days.contains(d)
-                              ? const Color(0xFF12162F)
-                              : Colors.white70,
+                          color: _days.contains(d) ? ink : Colors.white70,
                         ),
                       ),
                     ),
@@ -221,7 +220,7 @@ class _AlarmSheetState extends State<_AlarmSheet> {
             child: FilledButton(
               style: FilledButton.styleFrom(
                 backgroundColor: Colors.white,
-                foregroundColor: const Color(0xFF12162F),
+                foregroundColor: ink,
               ),
               onPressed: valid
                   ? () => Navigator.pop(context, (reminder: reminder))
@@ -262,11 +261,11 @@ class _DialPainter extends CustomPainter {
         ..strokeWidth = 5
         ..shader = const SweepGradient(
           colors: [
-            Color(0xFFFF8B94),
+            Color(0xFFEC7A5C),
             Color(0xFF39408A),
-            Color(0xFFFF8B94),
-            Color(0xFFFFD98A),
-            Color(0xFFFF8B94),
+            Color(0xFFEC7A5C),
+            Color(0xFFEDBB55),
+            Color(0xFFEC7A5C),
           ],
         ).createShader(ring),
     );
@@ -281,7 +280,7 @@ class _DialPainter extends CustomPainter {
     final a = minutes / 1440 * 2 * pi;
     final p = c + Offset(-sin(a), cos(a)) * r;
     final day = minutes >= 360 && minutes < 1080;
-    final color = day ? const Color(0xFFFFD98A) : const Color(0xFFDDE2FF);
+    final color = day ? const Color(0xFFEDBB55) : const Color(0xFFDDE2FF);
     canvas.drawCircle(
       p,
       19,
@@ -289,7 +288,7 @@ class _DialPainter extends CustomPainter {
         ..color = color.withValues(alpha: 0.45)
         ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 10),
     );
-    canvas.drawCircle(p, 18, Paint()..color = const Color(0xFF12162F));
+    canvas.drawCircle(p, 18, Paint()..color = ink);
     if (day) {
       canvas.drawCircle(p, 9, Paint()..color = color);
       for (var i = 0; i < 8; i++) {

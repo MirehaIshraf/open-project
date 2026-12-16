@@ -5,14 +5,28 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 
 enum OrbKind {
-  plan('Plan', Color(0xFFFF8B94), Icons.flag_rounded),
-  work('Work', Color(0xFF86B6FF), Icons.bolt_rounded),
-  idea('Idea', Color(0xFFFFD98A), Icons.lightbulb_rounded);
+  plan('Plan', Color(0xFFEC7A5C), Icons.flag_rounded),
+  work('Work', Color(0xFF8DB0E2), Icons.bolt_rounded),
+  idea('Idea', Color(0xFFEDBB55), Icons.lightbulb_rounded);
 
   const OrbKind(this.label, this.color, this.icon);
   final String label;
   final Color color;
   final IconData icon;
+}
+
+enum PosterArt {
+  dunes('Dunes'),
+  doorway('Doorway'),
+  eclipse('Eclipse'),
+  orbit('Orbit'),
+  arches('Arches'),
+  twoSelves('Two selves'),
+  stairs('Stairs'),
+  voyage('Voyage');
+
+  const PosterArt(this.label);
+  final String label;
 }
 
 enum AttachmentKind { image, pdf, audio }
@@ -103,6 +117,7 @@ class Orb {
     this.quotes = const [],
     this.reminder,
     this.isHeart = false,
+    this.poster,
     required this.createdAt,
     required this.touchedAt,
     this.doneAt,
@@ -120,6 +135,9 @@ class Orb {
 
   /// The one plan that matters most. It beats.
   final bool isHeart;
+
+  /// The art on its ball and flashcard; null lets the app choose.
+  final PosterArt? poster;
   final DateTime createdAt;
   final DateTime touchedAt;
   final DateTime? doneAt;
@@ -140,6 +158,7 @@ class Orb {
     List<String>? quotes,
     Reminder? Function()? reminder,
     bool? isHeart,
+    PosterArt? poster,
     DateTime? touchedAt,
     DateTime? doneAt,
     bool clearDone = false,
@@ -152,6 +171,7 @@ class Orb {
     quotes: quotes ?? this.quotes,
     reminder: reminder == null ? this.reminder : reminder(),
     isHeart: isHeart ?? this.isHeart,
+    poster: poster ?? this.poster,
     createdAt: createdAt,
     touchedAt: touchedAt ?? this.touchedAt,
     doneAt: clearDone ? null : doneAt ?? this.doneAt,
@@ -166,6 +186,7 @@ class Orb {
     'quotes': quotes,
     if (reminder != null) 'reminder': reminder!.toJson(),
     'isHeart': isHeart,
+    if (poster != null) 'poster': poster!.name,
     'createdAt': createdAt.toIso8601String(),
     'touchedAt': touchedAt.toIso8601String(),
     if (doneAt != null) 'doneAt': doneAt!.toIso8601String(),
@@ -185,6 +206,7 @@ class Orb {
         ? null
         : Reminder.fromJson(j['reminder'] as Map<String, dynamic>),
     isHeart: j['isHeart'] as bool? ?? false,
+    poster: PosterArt.values.asNameMap()[j['poster']],
     createdAt: DateTime.parse(j['createdAt'] as String),
     touchedAt: DateTime.parse(j['touchedAt'] as String),
     doneAt: j['doneAt'] == null ? null : DateTime.parse(j['doneAt'] as String),
