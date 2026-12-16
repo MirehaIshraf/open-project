@@ -250,11 +250,21 @@ void main() {
     expect(store.inBucket.single.poster, isNot(before));
     await tester.ensureVisible(find.text('Quote'));
     await tester.tap(find.text('Quote'));
-    await run(5);
+    await run(40);
     await tester.enterText(find.byType(TextField).last, 'Go slowly');
+    await run(2);
+    await tester.tap(find.text('Keep it'));
+    await run(40);
+    expect(store.inBucket.single.quotes, ['Go slowly']);
+    await tester.tap(find.text('Go slowly'));
+    await run(40);
+    await tester.enterText(find.byType(TextField).last, 'Go gently');
+    await run(2);
+    await tester.tap(find.text('Keep it'));
+    await run(40);
     await tester.tapAt(const Offset(200, 10));
     await run(60);
-    expect(store.inBucket.single.quotes, ['Go slowly']);
+    expect(store.inBucket.single.quotes, ['Go gently']);
 
     final press = await tester.startGesture(spot!);
     await run(80);
@@ -341,16 +351,35 @@ void main() {
     expect(world.lean.abs(), lessThan(0.005));
   });
 
-  test('weather follows the season', () {
-    Set<Weather> seen(int month) => {
-      for (var d = 1; d <= 28; d++)
-        for (var h = 0; h < 24; h++) weatherAt(DateTime(2026, month, d, h)),
-    };
-    expect(seen(1), {Weather.snow, Weather.clear, Weather.mist});
-    expect(seen(4), contains(Weather.petals));
-    expect(seen(7), containsAll([Weather.rain, Weather.storm]));
-    expect(seen(7), isNot(contains(Weather.snow)));
-    expect(seen(10), contains(Weather.leaves));
+  test('weather keeps changing, and snow is rare', () {
+    for (final (month, hour) in [(1, 23), (1, 12), (4, 12), (7, 23), (10, 9)]) {
+      final sky = Ambience(clock: () => DateTime(2026, month, 3, hour));
+      expect(sky.weather, isNot(Weather.cyclone));
+      final spells = <Weather>[sky.weather];
+      final seconds = <Weather, double>{};
+      // Three hours of watching.
+      for (var i = 0; i < 3 * 3600 * 10; i++) {
+        sky.tick(1 / 10, const Offset(0, 1));
+        seconds.update(sky.weather, (s) => s + 1 / 10, ifAbsent: () => 0);
+        if (sky.weather != spells.last) spells.add(sky.weather);
+        if (sky.weather == Weather.still || sky.weather == Weather.cyclone) {
+          expect(sky.wonder, isNull);
+        }
+      }
+      expect(spells.length, greaterThan(90));
+      expect(
+        spells,
+        containsAll([
+          Weather.wind,
+          Weather.rain,
+          Weather.thunder,
+          Weather.cyclone,
+        ]),
+      );
+      expect(spells.contains(Weather.still), hour == 23);
+      expect(spells.contains(Weather.snow), month == 1);
+      expect(seconds[Weather.snow] ?? 0, lessThan(3 * 3600 * 0.16));
+    }
   });
 
   test('day and night come with the clock, and a slid sky returns to now', () {
@@ -390,6 +419,13 @@ void main() {
   test('every wonder can be drawn from start to end', () {
     for (final hour in [12, 23]) {
       final sky = Ambience(clock: () => DateTime(2026, 4, 3, hour));
+      sky.setWeather(Weather.cyclone);
+      for (final amount in [0.0, 0.3, 1.0]) {
+        sky.amount = amount;
+        final recorder = ui.PictureRecorder();
+        paintCyclone(Canvas(recorder), const Size(400, 850), sky, 3);
+        recorder.endRecording().dispose();
+      }
       for (final w in Wonder.values) {
         sky.startWonder(w);
         for (final t in [0.0, 0.02, 0.5, 0.98, 1.0]) {

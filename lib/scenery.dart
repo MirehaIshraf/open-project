@@ -147,6 +147,141 @@ class Scenery {
   static double ridge(Size size, double x) =>
       size.height * (0.392 + 0.009 * sin(x / size.width * 5 + 0.6));
 
+  /// The small one on the hill who watches it all.
+  static Offset watcher(Size size, Offset tilt) => Offset(
+    size.width * 0.94 + tilt.dx * 10,
+    size.height * (0.645 + 0.02 * sin(0.94 * 3.6 + 0.4)) + 3,
+  );
+
+  /// Trees on the horizon: place, height, kind, and whether a cyclone
+  /// pulls them out. The gaps leave room for wonders to stand.
+  static const treeSpots = [
+    (0.02, 44.0, 0, false),
+    (0.085, 58.0, 1, true),
+    (0.15, 34.0, 2, false),
+    (0.205, 27.0, 0, true),
+    (0.43, 22.0, 2, false),
+    (0.505, 29.0, 0, true),
+    (0.56, 20.0, 2, true),
+    (0.80, 30.0, 0, false),
+    (0.855, 46.0, 2, true),
+    (0.91, 60.0, 1, false),
+    (0.975, 40.0, 0, true),
+  ];
+
+  void trees() {
+    for (final (i, (x, height, kind, loose)) in treeSpots.indexed) {
+      if (loose && a.blow > 0) continue;
+      final at = Offset(x * w, ridge(size, x * w) + 3);
+      canvas.save();
+      canvas.translate(at.dx, at.dy);
+      tree(canvas, a, time, i, height * h / 850, kind);
+      canvas.restore();
+    }
+  }
+
+  /// One tree with its roots at the origin, leaning with the wind.
+  static void tree(
+    Canvas c,
+    Ambience a,
+    double time,
+    int seed,
+    double height,
+    int kind,
+  ) {
+    final bend =
+        a.wind * 0.55 +
+        sin(time * (1.1 + a.wind.abs() * 5) + seed) *
+            (0.02 + 0.09 * a.wind.abs());
+    Color lit(Color color) {
+      final snowy = a.weather == Weather.snow ? a.amount * 0.45 : 0.0;
+      return _mix(
+        _mix(color, Colors.white, snowy),
+        const Color(0xFF1D1A42),
+        a.night * 0.55,
+      );
+    }
+
+    final leaves = switch (a.season) {
+      Season.winter => const [Color(0xFF5E8A86), Color(0xFF47706F)],
+      Season.spring => const [Color(0xFFF08FA0), Color(0xFF5C9C76)],
+      Season.summer => const [Color(0xFF3F8C62), Color(0xFF2C6E5B)],
+      Season.autumn => const [Color(0xFFE0863C), Color(0xFFB94A37)],
+    };
+    final leaf = Paint()..color = lit(leaves[seed % 2]);
+    final shade = Paint()
+      ..color = _mix(lit(leaves[seed % 2]), const Color(0xFF181A33), 0.22);
+    final wood = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = height * 0.075
+      ..color = lit(const Color(0xFF6E4638));
+    // The trunk curves, so the crown moves most.
+    Offset up(double t) => Offset(sin(bend * t) * height * t, -height * t);
+    void trunk(double to) {
+      final path = Path()..moveTo(0, 0);
+      for (var i = 1; i <= 5; i++) {
+        final p = up(to * i / 5);
+        path.lineTo(p.dx, p.dy);
+      }
+      c.drawPath(path, wood);
+    }
+
+    switch (kind) {
+      case 0:
+        trunk(0.6);
+        for (final (dx, t, r) in const [
+          (-0.2, 0.62, 0.21),
+          (0.2, 0.6, 0.22),
+          (0.0, 0.8, 0.26),
+        ]) {
+          c.drawCircle(up(t) + Offset(dx * height, 0), r * height, leaf);
+        }
+        c.drawCircle(up(0.58) + Offset(height * 0.08, 0), height * 0.15, shade);
+      case 1:
+        // A palm: long fronds that stream in the wind.
+        wood.strokeWidth = height * 0.05;
+        trunk(0.85);
+        final crown = up(0.85);
+        for (var i = 0; i < 7; i++) {
+          final angle = -pi * (0.02 + 0.96 * i / 6) + bend * 1.1;
+          final tip =
+              crown +
+              Offset(cos(angle), sin(angle) * 0.55 + 0.16) * height * 0.36;
+          final mid =
+              crown + Offset(cos(angle), sin(angle) - 0.35) * height * 0.22;
+          c.drawPath(
+            Path()
+              ..moveTo(crown.dx, crown.dy)
+              ..quadraticBezierTo(
+                mid.dx,
+                mid.dy - height * 0.03,
+                tip.dx,
+                tip.dy,
+              )
+              ..quadraticBezierTo(
+                mid.dx,
+                mid.dy + height * 0.07,
+                crown.dx,
+                crown.dy,
+              ),
+            i.isEven ? leaf : shade,
+          );
+        }
+      default:
+        // A slim poplar.
+        trunk(0.4);
+        final low = up(0.14), mid = up(0.5), top = up(1);
+        c.drawPath(
+          Path()
+            ..moveTo(low.dx, low.dy)
+            ..quadraticBezierTo(mid.dx - height * 0.3, mid.dy, top.dx, top.dy)
+            ..quadraticBezierTo(mid.dx + height * 0.3, mid.dy, low.dx, low.dy),
+          leaf,
+        );
+    }
+  }
+
   List<Color> get _sky {
     var i = 0;
     while (a.hour > _skies[i + 1].$1) {
@@ -156,13 +291,17 @@ class Scenery {
     final (to, above) = _skies[i + 1];
     final t = (a.hour - from) / (to - from);
     final grey = switch (a.weather) {
+      Weather.cyclone => 0.8,
       Weather.storm => 0.6,
+      Weather.thunder => 0.5,
       Weather.rain => 0.45,
       Weather.snow || Weather.mist => 0.25,
       _ => 0.0,
     };
     final cloud = _mix(
-      const Color(0xFF6C7C93),
+      a.weather == Weather.cyclone
+          ? const Color(0xFF66756E)
+          : const Color(0xFF6C7C93),
       const Color(0xFF23243F),
       a.night,
     );
@@ -190,6 +329,8 @@ class Scenery {
       w * (-0.05 + 1.1 * t) + tilt.dx * 8,
       h * (0.41 - 0.29 * sin(pi * t)),
     );
+    // Storm clouds cover most of their light.
+    final light = a.isOvercast ? 1 - 0.72 * a.amount : 1.0;
     if (a.hour > 5.6 && a.hour < 18.4) {
       final p = path((a.hour - 5.6) / 12.8);
       final low = (a.hour - 12).abs() / 6.4;
@@ -198,17 +339,21 @@ class Scenery {
         const Color(0xFFEF7A4F),
         low * low * low,
       );
-      _glow(p, 90, color, 0.55);
-      canvas.drawCircle(p, 23, Paint()..color = color);
+      _glow(p, 90, color, 0.55 * light);
+      canvas.drawCircle(p, 23, Paint()..color = color.withValues(alpha: light));
     } else {
       final t = ((a.hour - 18.4) % 24) / 11.2;
       final p = path(t);
       const r = 19.0;
-      _glow(p, 70, const Color(0xFFDCD6FF), 0.3);
-      canvas.drawCircle(p, r, Paint()..color = const Color(0xFF34345F));
+      _glow(p, 70, const Color(0xFFDCD6FF), 0.3 * light);
+      canvas.drawCircle(
+        p,
+        r,
+        Paint()..color = const Color(0xFF34345F).withValues(alpha: light),
+      );
       canvas.drawPath(
         _moon(p, r, a.moonPhase),
-        Paint()..color = const Color(0xFFF6EDD9),
+        Paint()..color = const Color(0xFFF6EDD9).withValues(alpha: light),
       );
     }
   }
@@ -240,13 +385,15 @@ class Scenery {
 
   void clouds() {
     final heavy = switch (a.weather) {
-      Weather.storm => 0.95,
+      Weather.storm || Weather.thunder || Weather.cyclone => 0.95,
       Weather.rain => 0.85,
       Weather.snow => 0.6,
+      Weather.wind => 0.35,
       Weather.mist => 0.5,
       _ => 0.0,
     };
-    final alpha = 0.16 + heavy * a.amount * 0.6;
+    final quiet = a.weather == Weather.still ? 1 - a.amount : 1;
+    final alpha = (0.16 + heavy * a.amount * 0.6) * quiet;
     final color = _mix(
       _mix(const Color(0xFFF7F0E4), const Color(0xFF7D8BA3), heavy * a.amount),
       const Color(0xFF3A3A66),
@@ -258,7 +405,7 @@ class Scenery {
       final span = w + 220;
       final x =
           (i * 0.618 * span +
-                  (time * (2 + i) + a.away * 60) +
+                  (a.drift * (30 + 12 * i) + a.away * 60) +
                   tilt.dx * 12 * s) %
               span -
           110;
@@ -362,11 +509,10 @@ class Scenery {
         hill((x) => y(x - tilt.dx * slide)),
         Paint()..color = colors[i + 1],
       );
-      if (i == 1) {
-        final x = w * 0.94;
+      if (i == 1 && a.blow == 0) {
         paintFigure(
           canvas,
-          Offset(x + tilt.dx * slide, y(x) + 3),
+          watcher(size, tilt),
           30,
           shadow: const Offset(-1.2, 0.5),
         );
@@ -386,7 +532,10 @@ class Scenery {
       final x = (i * 0.618034 % 1) * w;
       final foot = Offset(x + tilt.dx * slide, y(x) + 6 + (i * 7) % 18);
       final size = 5.0 + i % 3 * 2 + (i % 3) * 1.5;
-      final sway = sin(time * 1.3 + i) * 1.6 + tilt.dx * 3;
+      final sway =
+          sin(time * (1.3 + a.wind.abs() * 5) + i) * (1.6 + a.wind.abs() * 2) +
+          tilt.dx * 3 +
+          a.wind * size;
       final tip = foot + Offset(sway, -size * 1.7);
       final stem = Paint()
         ..strokeWidth = 1.3
@@ -439,6 +588,60 @@ class Scenery {
     }
   }
 
+  /// Leaves and straw racing sideways.
+  void _blown(int count, int from) {
+    const colors = [Color(0xFFEDBB55), Color(0xFF7FA86B), Color(0xFFC9744C)];
+    for (var k = from; k < from + count; k++) {
+      final x = (k * 0.618034 * 7919 + a.drift * (330 + k % 5 * 70)) % (w + 60);
+      final y =
+          (k * 0.7548777 * 6311) % (h * 0.9) +
+          sin(time * 2.2 + k * 1.7) * (18 + k % 4 * 8);
+      final r = 2.6 + k % 3;
+      canvas.save();
+      canvas.translate(x - 30, y);
+      canvas.rotate(time * (3 + k % 4) + k);
+      canvas.drawOval(
+        Rect.fromCenter(
+          center: Offset.zero,
+          width: r * 2.6,
+          height: r * (0.5 + cos(time * 5 + k).abs() * 0.7),
+        ),
+        Paint()..color = colors[k % 3].withValues(alpha: 0.9 * a.amount),
+      );
+      canvas.restore();
+    }
+  }
+
+  /// The wind itself, as long drawn lines that curl at the end.
+  void _gusts(int count) {
+    final side = a.wind < 0 ? -1.0 : 1.0;
+    for (var i = 0; i < count; i++) {
+      final t = (a.drift.abs() * (0.36 + i % 3 * 0.08) + i * 0.381966) % 1;
+      final light = sin(pi * t) * a.amount;
+      if (light < 0.03) continue;
+      final y = h * (0.1 + 0.62 * ((i * 0.618034 + 0.2) % 1));
+      final long = 70.0 + i % 3 * 34;
+      final x = -long + (w + long * 2) * t;
+      canvas.save();
+      canvas.translate(side > 0 ? x : w - x, y);
+      canvas.scale(side, 1);
+      final path = Path()..moveTo(-long, 5 * sin(i + 0.0));
+      path.cubicTo(-long * 0.6, -8, -long * 0.3, 8, 0, 0);
+      // A curl, like on an old map.
+      path.cubicTo(17, -5, 17, -22, 3, -20);
+      path.cubicTo(-6, -18, -4, -8, 4, -10);
+      canvas.drawPath(
+        path,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeCap = StrokeCap.round
+          ..strokeWidth = 1.6
+          ..color = paper.withValues(alpha: 0.6 * light),
+      );
+      canvas.restore();
+    }
+  }
+
   /// Rain, snow, petals, leaves or mist. The thin [front] layer passes
   /// before the bucket; the rest stays behind it.
   void weather({required bool front}) {
@@ -453,14 +656,22 @@ class Scenery {
       );
     }
 
-    final down = tilt.distance < 0.3
+    final still = tilt.distance < 0.3
         ? const Offset(0, 1)
         : tilt / tilt.distance;
+    final down = still + Offset(a.wind * 0.8, 0);
     switch (a.weather) {
-      case Weather.clear:
+      case Weather.clear || Weather.still || Weather.thunder:
         return;
-      case Weather.rain || Weather.storm:
-        final storm = a.weather == Weather.storm;
+      case Weather.wind:
+        _blown(front ? 5 : 20, front ? 60 : 0);
+        if (!front) _gusts(7);
+      case Weather.rain || Weather.storm || Weather.cyclone:
+        final storm = a.weather != Weather.rain;
+        if (a.weather == Weather.cyclone) {
+          _blown(front ? 9 : 34, front ? 60 : 0);
+          if (!front) _gusts(9);
+        }
         final count = front ? 22 : (storm ? 130 : 85);
         final points = <Offset>[
           for (var i = 0; i < count; i++) ...[

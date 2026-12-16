@@ -3,8 +3,6 @@ import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 
-import 'model.dart';
-
 enum Season {
   winter('Winter'),
   spring('Spring'),
@@ -19,9 +17,13 @@ enum Season {
 
 enum Weather {
   clear('clear'),
+  still('not a sound'),
+  wind('heavy wind'),
   mist('mist'),
   rain('rain'),
+  thunder('only thunder'),
   storm('storm'),
+  cyclone('cyclone'),
   snow('snow'),
   petals('petals in the wind'),
   leaves('falling leaves');
@@ -30,47 +32,53 @@ enum Weather {
   final String label;
 }
 
-const _likely = {
+/// The weathers a season shuffles and deals. Snow is a rare guest.
+const _deck = {
   Season.winter: [
-    Weather.snow,
-    Weather.snow,
-    Weather.snow,
-    Weather.clear,
+    Weather.still,
+    Weather.still,
     Weather.clear,
     Weather.mist,
+    Weather.wind,
+    Weather.rain,
+    Weather.thunder,
+    Weather.cyclone,
+    Weather.snow,
   ],
   Season.spring: [
-    Weather.petals,
+    Weather.still,
     Weather.petals,
     Weather.petals,
     Weather.clear,
+    Weather.wind,
     Weather.rain,
+    Weather.thunder,
     Weather.storm,
+    Weather.cyclone,
   ],
   Season.summer: [
+    Weather.still,
+    Weather.clear,
+    Weather.wind,
     Weather.rain,
     Weather.rain,
+    Weather.thunder,
     Weather.storm,
-    Weather.clear,
-    Weather.clear,
+    Weather.cyclone,
   ],
   Season.autumn: [
-    Weather.leaves,
+    Weather.still,
+    Weather.still,
     Weather.leaves,
     Weather.leaves,
     Weather.clear,
     Weather.mist,
+    Weather.wind,
     Weather.rain,
+    Weather.thunder,
+    Weather.cyclone,
   ],
 };
-
-/// A dreamed weather, new every hour. It follows the season, not a forecast,
-/// so it needs neither the internet nor a location.
-Weather weatherAt(DateTime t) {
-  final seed = stableHash('${t.year}-${t.month}-${t.day}-${t.hour}');
-  final options = _likely[Season.of(t)]!;
-  return options[Random(seed).nextInt(options.length)];
-}
 
 enum _When { day, night, any }
 
@@ -176,8 +184,9 @@ class Ambience {
   Ambience({DateTime Function()? clock, Random? random})
     : clock = clock ?? DateTime.now,
       _random = random ?? Random() {
-    weather = weatherAt(moment = this.clock());
+    weather = Weather.clear;
     _look();
+    _begin(_deal(first: true));
   }
 
   final DateTime Function() clock;
@@ -198,6 +207,21 @@ class Ambience {
   late double night;
 
   late Weather weather;
+
+  /// Waiting for the present weather to fade, or for a wonder to finish.
+  Weather? _coming;
+  List<Weather> _dealt = [];
+  Season? _dealtFor;
+  double _spell = 0;
+  double _slid = 0;
+
+  /// Strength and direction of the wind, -1 to 1, with gusts.
+  double wind = 0.1;
+  double _windSide = 1;
+  double _time = 0;
+
+  /// How far the wind has carried the clouds and everything loose.
+  double drift = 0;
 
   /// How strongly [weather] shows; it fades out before another takes over.
   double amount = 1;
@@ -232,11 +256,62 @@ class Ambience {
       (29.530588 * 24 * 60) %
       1;
 
-  bool get isWet => weather == Weather.rain || weather == Weather.storm;
+  bool get isOvercast => switch (weather) {
+    Weather.rain || Weather.thunder || Weather.storm || Weather.cyclone => true,
+    _ => false,
+  };
+
+  /// 0 to 1: how far the cyclone has lifted the world off its feet.
+  double get blow =>
+      weather == Weather.cyclone ? amount * amount * (3 - 2 * amount) : 0;
+
+  /// Nothing crosses the horizon in a silent night or a cyclone.
+  static bool _empty(Weather? w) => w == Weather.still || w == Weather.cyclone;
+
+  /// Deals other weather, for when the app is opened again.
+  void refresh() => _spell = 0;
+
+  Weather _deal({bool first = false}) {
+    bool fits(Weather w) =>
+        w != weather &&
+        (w != Weather.still || night >= 0.5) &&
+        !(first && w == Weather.cyclone);
+    if (_dealtFor != season || !_dealt.any(fits)) {
+      _dealtFor = season;
+      _dealt = [..._deck[season]!]..shuffle(_random);
+    }
+    final next = _dealt.firstWhere(fits);
+    _dealt.remove(next);
+    return next;
+  }
+
+  void _begin(Weather next) {
+    weather = next;
+    _windSide = _random.nextBool() ? 1 : -1;
+    _nextFlash = 1.5;
+    _spell = switch (next) {
+      Weather.cyclone => 34,
+      Weather.snow => 50,
+      _ => 55 + _random.nextDouble() * 45,
+    };
+  }
+
+  /// Starts [next] at once, at full strength.
+  void setWeather(Weather next) {
+    _coming = null;
+    _begin(next);
+    amount = 1;
+  }
 
   void slide(double hours) {
     _sliding = true;
     away = (away + hours).clamp(-24.0, 24.0);
+    // Another hour has another weather.
+    _slid += hours.abs();
+    if (_slid > 4) {
+      _slid = 0;
+      _spell = 0;
+    }
   }
 
   void letGo() {
@@ -264,27 +339,48 @@ class Ambience {
     }
     _look();
 
-    final next = weatherAt(moment);
-    if (next != weather) {
-      amount -= dt * 0.9;
+    _time += dt;
+    _spell -= dt;
+    if (weather == Weather.still && night < 0.5) _spell = 0;
+    if (_spell <= 0) _coming ??= _deal();
+    if (_coming case final next? when wonder == null || !_empty(next)) {
+      amount -= dt * (weather == Weather.cyclone ? 0.22 : 0.9);
       if (amount <= 0) {
         amount = 0;
-        weather = next;
+        _coming = null;
+        _begin(next);
       }
     } else {
-      amount = min(1, amount + dt * 0.5);
+      amount = min(1, amount + dt * (weather == Weather.cyclone ? 0.2 : 0.5));
     }
+
+    final strength = switch (weather) {
+      Weather.still => 0.0,
+      Weather.wind => 0.75,
+      Weather.storm => 0.55,
+      Weather.thunder => 0.3,
+      Weather.rain || Weather.leaves || Weather.petals => 0.25,
+      Weather.cyclone => 1.0,
+      _ => 0.1,
+    };
+    final gust = 0.8 + 0.2 * sin(_time * 0.9) + 0.12 * sin(_time * 2.3);
+    final target = _windSide * strength * amount * gust;
+    wind += (target - wind) * min(1, dt * 1.2);
+    drift += wind * dt;
 
     final down = gravity.distance < 0.3
         ? const Offset(0, 1)
         : gravity / gravity.distance;
-    fall += down * dt;
+    fall += (down + Offset(wind * 0.8, 0)) * dt;
 
     flash *= exp(-dt * 5);
-    if (weather == Weather.storm && amount > 0.6) {
+    final thunder = weather == Weather.thunder;
+    if ((thunder || weather == Weather.storm || weather == Weather.cyclone) &&
+        amount > 0.6) {
       _nextFlash -= dt;
       if (_nextFlash < 0) {
-        _nextFlash = 6 + _random.nextDouble() * 9;
+        _nextFlash =
+            (thunder ? 3 : 6) + _random.nextDouble() * (thunder ? 5 : 9);
         flash = 1;
         boltSeed = _random.nextInt(1 << 20);
       }
@@ -296,7 +392,7 @@ class Ambience {
         wonder = null;
         _nextWonder = 7 + _random.nextDouble() * 12;
       }
-    } else {
+    } else if (!_empty(weather) && !_empty(_coming)) {
       _nextWonder -= dt;
       if (_nextWonder < 0) startWonder(_choose());
     }

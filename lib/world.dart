@@ -248,12 +248,12 @@ class BucketWorld extends ChangeNotifier {
     _nextMeteor -= frame;
     if (_nextMeteor < 0) {
       _nextMeteor = 1 + _random.nextDouble() * 2.6;
-      meteor();
+      if (ambience.weather != Weather.still) meteor();
     }
     _nextShower -= frame;
     if (_nextShower < 0) {
       _nextShower = 28 + _random.nextDouble() * 20;
-      shower(14);
+      if (ambience.weather != Weather.still) shower(14);
     }
     for (final m in meteors) {
       m.t += frame;
@@ -271,7 +271,9 @@ class BucketWorld extends ChangeNotifier {
 
   /// A springy slide and lean, and a hop that lands. Returns its acceleration.
   Offset _moveBucket() {
-    final side = gravity.dx.clamp(-1.0, 1.0);
+    // A cyclone shoves the bucket around as well.
+    final storm = ambience.blow * 0.5 * sin(time * 3.7) * sin(time * 1.3);
+    final side = (gravity.dx + storm).clamp(-1.0, 1.0);
     final ax = (side * size.width * 0.07 - shift.dx) * 70 - _shiftSpeed.dx * 5;
     final flying = shift.dy < 0 || _shiftSpeed.dy < 0;
     final ay = flying ? 1900.0 : 0.0;

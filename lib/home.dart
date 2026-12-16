@@ -66,6 +66,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _listen();
+      _world.ambience.refresh();
     } else if (state == AppLifecycleState.paused) {
       _tilt?.cancel();
       _tilt = null;

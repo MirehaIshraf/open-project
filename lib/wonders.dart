@@ -55,6 +55,146 @@ void paintWonder(Canvas canvas, Size size, Ambience a, double time) {
   canvas.restore();
 }
 
+/// Centre of the cyclone, wandering along the horizon.
+double _eye(Size size, double time) =>
+    size.width * (0.5 + 0.15 * sin(time * 0.33));
+
+/// Where something caught by the cyclone is: [k] is how high it rides.
+({Offset at, double near}) _orbit(Size size, double time, int i, double k) {
+  final x = _eye(size, time);
+  final angle = time * (1.9 - k * 0.7) + i * 2.4;
+  return (
+    at: Offset(
+      x + cos(angle) * size.width * (0.15 + 0.24 * k),
+      Scenery.ridge(size, x) -
+          size.height * (0.05 + 0.27 * k) +
+          sin(angle) * size.height * 0.03,
+    ),
+    near: sin(angle),
+  );
+}
+
+/// The cyclone takes the horizon with it: houses, cattle, trees, people.
+/// All of it is set down again when the wind drops.
+void paintCyclone(Canvas canvas, Size size, Ambience a, double time) {
+  final blow = a.blow;
+  if (blow <= 0) return;
+  final unit = size.height / 850 * 1.15;
+  final stage = _Stage(canvas, a, time, 0.5);
+
+  // Home on the horizon, scale, height of the ride, and what it is.
+  final things = <(double, double, double, void Function())>[
+    (0.25, 0.8, 0.55, stage._house),
+    (0.34, 0.95, 0.3, () => stage._cow(const Color(0xFFA9603F))),
+    (0.7, 0.85, 0.8, () => stage._cow(paper)),
+    (0.62, 1, 0.45, stage._cyclist),
+    (0.47, 1, 0.95, stage._umbrellaMan),
+    (0.12, 0.75, 0.15, () => stage._deer(0, 1, 0, _blue)),
+    (0.77, 0.7, 0.68, stage._boat),
+    (0.55, 0.9, 0.22, () => stage._fish(0, -10, 0.8, _coral, 1)),
+    for (final (i, (x, height, kind, loose)) in Scenery.treeSpots.indexed)
+      if (loose)
+        (
+          x,
+          1,
+          0.1 + (i * 0.37) % 0.9,
+          () => Scenery.tree(canvas, a, time, i, height, kind),
+        ),
+  ];
+
+  void draw({required bool near}) {
+    for (final (i, (home, scale, k, paint)) in things.indexed) {
+      final orbit = _orbit(size, time, i, k);
+      if (orbit.near > 0 != near) continue;
+      final isTree = i >= 8;
+      final lift = (blow * 1.5 - (i % 8) * 0.07).clamp(0.0, 1.0);
+      final x = home * size.width;
+      // Everything but the trees waits hidden behind the hill.
+      final from = Offset(
+        x,
+        Scenery.ridge(size, x) + 3 + (isTree ? 0 : 64 * unit * (1 - lift)),
+      );
+      final at = Offset.lerp(from, orbit.at, lift)!;
+      canvas.save();
+      canvas.translate(at.dx, at.dy);
+      canvas.rotate(sin(time * (1.1 + i % 3 * 0.5) + i) * 1.9 * lift);
+      canvas.scale(
+        scale *
+            (isTree ? size.height / 850 : unit) *
+            (1 + 0.22 * orbit.near * lift),
+      );
+      // Turn around its middle, not its feet.
+      canvas.translate(0, 16 * lift);
+      paint();
+      canvas.restore();
+    }
+  }
+
+  draw(near: false);
+  _funnel(canvas, size, a, time);
+  draw(near: true);
+}
+
+void _funnel(Canvas canvas, Size size, Ambience a, double time) {
+  final x = _eye(size, time);
+  final ground = Scenery.ridge(size, x) + 4;
+  final color = Color.lerp(
+    const Color(0xFFD8D2C4),
+    const Color(0xFF8F8AB8),
+    a.night,
+  )!;
+  const rings = 17;
+  for (var i = 0; i < rings; i++) {
+    final f = i / (rings - 1);
+    final wide = 9 + pow(f, 1.5) * size.width * 0.25;
+    final ring = Rect.fromCenter(
+      center: Offset(
+        x + sin(time * 2 - f * 3.4) * 15 * f,
+        ground - f * size.height * 0.345,
+      ),
+      width: wide * 2,
+      height: wide * 0.42 + 4,
+    );
+    canvas.drawOval(
+      ring,
+      Paint()..color = color.withValues(alpha: 0.13 * a.blow),
+    );
+    canvas.drawArc(
+      ring,
+      time * (7 - 3 * f) + i * 0.9,
+      pi * 1.25,
+      false,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeWidth = 1.4 + f * 1.6
+        ..color = color.withValues(alpha: 0.62 * a.blow),
+    );
+  }
+}
+
+/// The one who watches from the hill does not get to only watch.
+void paintTheLiftedOne(
+  Canvas canvas,
+  Size size,
+  Ambience a,
+  double time,
+  Offset tilt,
+) {
+  if (a.blow <= 0) return;
+  final lift = (a.blow * 1.4 - 0.4).clamp(0.0, 1.0);
+  final at = Offset.lerp(
+    Scenery.watcher(size, tilt),
+    _orbit(size, time, 5, 0.72).at,
+    lift,
+  )!;
+  canvas.save();
+  canvas.translate(at.dx, at.dy);
+  canvas.rotate(sin(time * 1.4) * 2.2 * lift);
+  paintFigure(canvas, Offset(0, 15 * lift), 30, shadow: Offset.zero);
+  canvas.restore();
+}
+
 /// A tiny theatre: the origin is the ground, everyone faces right.
 class _Stage {
   _Stage(this.c, this.a, this.time, this.t)
@@ -241,6 +381,64 @@ class _Stage {
   }
 
   // The wonders.
+
+  void _cow(Color coat) {
+    final patch = coat == paper ? ink : paper;
+    for (final (x, k) in const [
+      (-9.0, 0.0),
+      (-5.0, 2.0),
+      (7.0, 1.0),
+      (10.0, 3.0),
+    ]) {
+      _line(Offset(x, -10), Offset(x + sin(time * 7 + k) * 4, 0), 2.6, coat);
+    }
+    _box(-14, -22, 13, -8, 6, coat);
+    c.drawOval(
+      Rect.fromCenter(center: const Offset(-4, -17), width: 10, height: 6),
+      _fill(patch),
+    );
+    _line(const Offset(11, -18), const Offset(18, -23), 6, coat);
+    _box(15, -27, 25, -19, 3.5, coat);
+    _line(const Offset(17, -27), const Offset(15, -32), 1.5, _mustard);
+    _line(const Offset(21, -27), const Offset(23, -32), 1.5, _mustard);
+    _box(22, -23, 26, -19, 1.8, _pink);
+    _dot(20, -24, 1, coat == paper ? ink : Colors.white);
+    _line(
+      const Offset(-14, -20),
+      Offset(-21, -15 + sin(time * 8) * 4),
+      1.4,
+      coat,
+    );
+  }
+
+  void _umbrellaMan() {
+    _person(0, 0, 26, coat: _teal);
+    _line(const Offset(3, -18), const Offset(9, -34), 1.5);
+    c.drawArc(
+      Rect.fromCircle(center: const Offset(10, -33), radius: 14),
+      pi,
+      pi,
+      true,
+      _fill(_coral),
+    );
+  }
+
+  void _boat() => c.drawPath(
+    Path()
+      ..moveTo(-34, -14)
+      ..quadraticBezierTo(0, -4, 36, -16)
+      ..quadraticBezierTo(22, 5, 0, 5)
+      ..quadraticBezierTo(-24, 5, -34, -14)
+      ..close(),
+    _fill(_mustard),
+  );
+
+  void _house() {
+    _box(-21, -27, 19, 5, 1, paper);
+    _shape(const [Offset(-28, -25), Offset(-1, -47), Offset(26, -25)], _coral);
+    _box(-15, -18, -6, 5, 1, _teal);
+    _box(1, -21, 15, -8, 1, ink);
+  }
 
   void _cyclist() {
     const r = 7.5;
@@ -598,10 +796,7 @@ class _Stage {
   void _cottage() {
     c.save();
     c.translate(0, 52 * (1 - up));
-    _box(-21, -27, 19, 5, 1, paper);
-    _shape(const [Offset(-28, -25), Offset(-1, -47), Offset(26, -25)], _coral);
-    _box(-15, -18, -6, 5, 1, _teal);
-    _box(1, -21, 15, -8, 1, ink);
+    _house();
     // Someone has been expecting you.
     _dot(7, -14.5, 2.6, const Color(0xFFD9A679));
     _box(3.8, -12, 10.2, -8, 1, _mustard);

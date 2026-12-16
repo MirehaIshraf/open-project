@@ -265,8 +265,11 @@ class _BucketPainter extends CustomPainter {
       _meteor(canvas, m);
     }
     scenery.clouds();
+    scenery.trees();
     paintWonder(canvas, size, w.ambience, w.time);
+    paintCyclone(canvas, size, w.ambience, w.time);
     scenery.land();
+    paintTheLiftedOne(canvas, size, w.ambience, w.time, w.gravity);
     scenery.weather(front: false);
     // Behind the bucket only: the balls stay clean and bright.
     Grain.paint(canvas, Offset.zero & size, strength: 0.55);
@@ -394,7 +397,7 @@ class _BucketPainter extends CustomPainter {
 
   /// Turns slowly, and shines brighter with every finished plan.
   void _galaxy(Canvas canvas, Size size, double night) {
-    final cloudy = w.ambience.isWet ? w.ambience.amount * 0.6 : 0;
+    final cloudy = w.ambience.isOvercast ? w.ambience.amount * 0.6 : 0;
     final light =
         (0.6 + 0.4 * min(w.stars.length, 20) / 20) * night * (1 - cloudy);
     final radius = size.width * 0.47;

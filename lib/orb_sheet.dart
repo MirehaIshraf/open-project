@@ -11,8 +11,8 @@ import 'alarm_sheet.dart';
 import 'attachments.dart';
 import 'model.dart';
 import 'posters.dart';
+import 'quote_page.dart';
 import 'sketch_page.dart';
-import 'thoughts.dart';
 
 const _imageTypes = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'heic'];
 const _audioTypes = ['mp3', 'm4a', 'wav', 'aac', 'ogg', 'opus', 'flac', 'amr'];
@@ -58,8 +58,6 @@ class OrbSheet extends StatefulWidget {
 class _OrbSheetState extends State<OrbSheet> {
   late final _title = TextEditingController(text: widget.orb?.title);
   late final _note = TextEditingController(text: widget.orb?.note);
-  final _quote = TextEditingController();
-  final _quoteFocus = FocusNode();
 
   late OrbKind _kind = widget.orb?.kind ?? OrbKind.idea;
   late final List<Attachment> _attachments = [...?widget.orb?.attachments];
@@ -75,7 +73,6 @@ class _OrbSheetState extends State<OrbSheet> {
   late final _pager = PageController(initialPage: _looks.indexOf(_poster));
 
   bool _dropped = false;
-  bool _writingQuote = false;
   bool _busy = false;
   String? _error;
 
@@ -103,25 +100,14 @@ class _OrbSheetState extends State<OrbSheet> {
   @override
   void dispose() {
     _clock?.cancel();
-    final words = _quote.text.trim();
     _title.dispose();
     _note.dispose();
-    _quote.dispose();
-    _quoteFocus.dispose();
     _pager.dispose();
-    unawaited(_cleanUp(words));
+    unawaited(_cleanUp());
     super.dispose();
   }
 
-  Future<void> _cleanUp(String words) async {
-    if (!_isNew && words.isNotEmpty) {
-      // A quote left half-kept is still kept, once the sheet is gone.
-      await Future<void>.value();
-      final orb = _store.byId(widget.orb!.id);
-      if (orb != null) {
-        _store.put(orb.copyWith(quotes: [...orb.quotes, words]));
-      }
-    }
+  Future<void> _cleanUp() async {
     final recording = _recording;
     if (recording != null) {
       try {
@@ -313,19 +299,21 @@ class _OrbSheetState extends State<OrbSheet> {
     _attach(done);
   }
 
-  void _addQuote() {
-    final words = _quote.text.trim();
-    _quote.clear();
+  /// Writes a new quote, or changes the one at [index].
+  Future<void> _writeQuote([int? index]) async {
+    final words = await openQuotePage(
+      context,
+      words: index == null ? '' : _quotes[index],
+    );
+    if (words == null || words.isEmpty || !mounted) return;
     _change(() {
-      if (words.isNotEmpty) _quotes.add(words);
-      _writingQuote = false;
+      if (index == null) {
+        _quotes.add(words);
+      } else {
+        _quotes[index] = words;
+      }
     });
-    if (words.isNotEmpty) unawaited(_ask());
-  }
-
-  void _inspire() {
-    HapticFeedback.selectionClick();
-    _quote.text = thoughts[Random().nextInt(thoughts.length)].$2;
+    await _ask();
   }
 
   Future<void> _setAlarm() async {
@@ -338,8 +326,6 @@ class _OrbSheetState extends State<OrbSheet> {
   Future<void> _dropIn() async {
     if (_recording != null) await _toggleRecording();
     if (!mounted || _recording != null) return;
-    final pending = _quote.text.trim();
-    if (pending.isNotEmpty) _quotes.add(pending);
     final title = [
       _title.text.trim(),
       _note.text.trim().split('\n').first,
@@ -424,12 +410,13 @@ class _OrbSheetState extends State<OrbSheet> {
             const SizedBox(height: 8),
             KindPills(selected: _kind, onTap: (k) => _change(() => _kind = k)),
             const SizedBox(height: 14),
-            for (final q in _quotes)
+            for (final (i, q) in _quotes.indexed)
               _Line(
                 icon: Icons.format_quote_rounded,
                 text: q,
                 removeLabel: 'Remove quote',
-                onRemove: () => _change(() => _quotes.remove(q)),
+                onTap: () => _writeQuote(i),
+                onRemove: () => _change(() => _quotes.removeAt(i)),
               ),
             if (_reminder case final reminder?)
               _Line(
@@ -438,30 +425,6 @@ class _OrbSheetState extends State<OrbSheet> {
                 removeLabel: 'Remove alarm',
                 onTap: _setAlarm,
                 onRemove: () => _change(() => _reminder = null),
-              ),
-            if (_writingQuote)
-              TextField(
-                controller: _quote,
-                focusNode: _quoteFocus,
-                minLines: 1,
-                maxLines: 3,
-                textCapitalization: TextCapitalization.sentences,
-                textInputAction: TextInputAction.done,
-                onSubmitted: (_) => _addQuote(),
-                decoration: InputDecoration(
-                  hintText: 'Words you will need later',
-                  border: InputBorder.none,
-                  prefixIcon: IconButton(
-                    tooltip: 'Give me words',
-                    icon: const Icon(Icons.auto_awesome_rounded),
-                    onPressed: _inspire,
-                  ),
-                  suffixIcon: IconButton(
-                    tooltip: 'Keep this quote',
-                    icon: const Icon(Icons.check_rounded),
-                    onPressed: _addQuote,
-                  ),
-                ),
               ),
             for (final a in _attachments)
               AttachmentTile(
@@ -534,12 +497,7 @@ class _OrbSheetState extends State<OrbSheet> {
         _AddButton(
           icon: Icons.format_quote_rounded,
           label: 'Quote',
-          onTap: () {
-            setState(() => _writingQuote = true);
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) _quoteFocus.requestFocus();
-            });
-          },
+          onTap: _writeQuote,
         ),
         _AddButton(icon: Icons.alarm_rounded, label: 'Alarm', onTap: _setAlarm),
         _AddButton(
