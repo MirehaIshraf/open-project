@@ -55,6 +55,14 @@ class BucketWorld extends ChangeNotifier {
 
   Size size = Size.zero;
   final List<Body> bodies = [];
+
+  /// The same balls from left to right, so only neighbours are compared.
+  final List<Body> _inOrder = [];
+  double _widest = 0;
+
+  /// The bucket's sides and floor, then the edges of the screen: a point on
+  /// each, and the way it pushes.
+  List<(Offset, Offset)> _walls = const [];
   final List<Flight> flights = [];
   List<Orb> stars = const [];
   final List<Meteor> meteors = [];
@@ -83,7 +91,11 @@ class BucketWorld extends ChangeNotifier {
 
   double get cx => size.width / 2;
   double get top => size.height * 0.46;
-  double get bottom => size.height * 0.80;
+
+  /// Above the buttons, and above the phone's own navigation bar.
+  double get bottom =>
+      (size.height - _inset - 174).clamp(size.height * 0.72, size.height * 0.8);
+  double _inset = 0;
   double get topHalf => min(size.width * 0.40, 230);
   double get bottomHalf => topHalf * 0.68;
 
@@ -109,9 +121,11 @@ class BucketWorld extends ChangeNotifier {
     return p.dy > top && p.dy < bottom + 26 && (p.dx - cx).abs() < topHalf;
   }
 
-  void layout(Size s) {
-    if (s == size) return;
+  /// [inset] is the height of the phone's navigation bar.
+  void layout(Size s, {double inset = 0}) {
+    if (s == size && inset == _inset) return;
     size = s;
+    _inset = inset;
     _resize();
   }
 
@@ -141,6 +155,9 @@ class BucketWorld extends ChangeNotifier {
       final x = cx + (_random.nextDouble() - 0.5) * topHalf;
       bodies.add(Body(o, Offset(x, -50.0 - 70 * drop++), 30));
     }
+    _inOrder
+      ..clear()
+      ..addAll(bodies);
     stars = inSky;
     _resize();
     notifyListeners();
@@ -148,12 +165,24 @@ class BucketWorld extends ChangeNotifier {
 
   /// Shrinks orbs as the bucket fills, so everything always fits.
   void _resize() {
-    if (size == Size.zero || bodies.isEmpty) return;
+    if (size == Size.zero) return;
+    final slope = Offset(topHalf - bottomHalf, bottom - top);
+    final d = slope / slope.distance;
+    _walls = [
+      (Offset(cx - topHalf, top), Offset(d.dy, -d.dx)),
+      (Offset(cx + topHalf, top), Offset(-d.dy, -d.dx)),
+      (Offset(cx, bottom), const Offset(0, -1)),
+      // Held upside down, balls leave the bucket but never the screen.
+      (const Offset(2, 0), const Offset(1, 0)),
+      (Offset(size.width - 2, 0), const Offset(-1, 0)),
+    ];
+    if (bodies.isEmpty) return;
     final area = (topHalf + bottomHalf) * (bottom - top);
     final base = sqrt(area * 0.58 / (pi * bodies.length)).clamp(9.0, 60.0);
     for (final b in bodies) {
       b.r = base * (b.orb.attachments.isEmpty ? 0.9 : 1.05);
     }
+    _widest = base * 1.05;
   }
 
   Body? hit(Offset screen) {
@@ -316,14 +345,33 @@ class BucketWorld extends ChangeNotifier {
       b.pos += b.vel * _step;
     }
     for (var pass = 0; pass < 5; pass++) {
-      for (var i = 0; i < bodies.length; i++) {
-        for (var j = i + 1; j < bodies.length; j++) {
-          _collide(bodies[i], bodies[j]);
+      _sort();
+      for (var i = 0; i < _inOrder.length; i++) {
+        final a = _inOrder[i];
+        final reach = a.r + _widest + 1;
+        for (var j = i + 1; j < _inOrder.length; j++) {
+          final b = _inOrder[j];
+          if (b.pos.dx - a.pos.dx > reach) break;
+          if ((b.pos.dy - a.pos.dy).abs() < reach) _collide(a, b);
         }
       }
       for (final b in bodies) {
         _contain(b);
       }
+    }
+  }
+
+  /// Nearly sorted already, since balls hardly move between two steps.
+  void _sort() {
+    for (var i = 1; i < _inOrder.length; i++) {
+      final b = _inOrder[i];
+      final x = b.pos.dx;
+      var j = i - 1;
+      while (j >= 0 && _inOrder[j].pos.dx > x) {
+        _inOrder[j + 1] = _inOrder[j];
+        j--;
+      }
+      _inOrder[j + 1] = b;
     }
   }
 
@@ -349,14 +397,9 @@ class BucketWorld extends ChangeNotifier {
   }
 
   void _contain(Body b) {
-    final slope = Offset(topHalf - bottomHalf, bottom - top);
-    final d = slope / slope.distance;
-    _plane(b, Offset(cx - topHalf, top), Offset(d.dy, -d.dx));
-    _plane(b, Offset(cx + topHalf, top), Offset(-d.dy, -d.dx));
-    _plane(b, Offset(cx, bottom), const Offset(0, -1));
-    // Held upside down, balls leave the bucket but never the screen.
-    _plane(b, const Offset(2, 0), const Offset(1, 0));
-    _plane(b, Offset(size.width - 2, 0), const Offset(-1, 0));
+    for (final (point, normal) in _walls) {
+      _plane(b, point, normal);
+    }
     // Only a ceiling for balls going up; new ones fall in through it.
     if (b.vel.dy < 0 || gravity.dy < 0) {
       _plane(b, Offset(cx, size.height * 0.1), const Offset(0, 1));
@@ -374,8 +417,8 @@ class BucketWorld extends ChangeNotifier {
   }
 
   void _plane(Body b, Offset point, Offset n) {
-    final rel = b.pos - point;
-    final depth = b.r - (rel.dx * n.dx + rel.dy * n.dy);
+    final depth =
+        b.r - ((b.pos.dx - point.dx) * n.dx + (b.pos.dy - point.dy) * n.dy);
     if (depth <= 0) return;
     b.pos += n * depth;
     final speed = b.vel.dx * n.dx + b.vel.dy * n.dy;

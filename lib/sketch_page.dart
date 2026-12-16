@@ -172,10 +172,9 @@ class _SketchPageState extends State<SketchPage> {
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 14),
                     child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                       children: [
                         for (final (color, name) in _colors)
-                          IconButton(
+                          _Tool(
                             tooltip: name,
                             onPressed: () => setState(() => _color = color),
                             icon: AnimatedContainer(
@@ -192,7 +191,7 @@ class _SketchPageState extends State<SketchPage> {
                               ),
                             ),
                           ),
-                        IconButton(
+                        _Tool(
                           tooltip: _thick ? 'Thin brush' : 'Thick brush',
                           icon: Icon(
                             _thick ? Icons.brush_rounded : Icons.edit_rounded,
@@ -229,6 +228,33 @@ class _SketchPageState extends State<SketchPage> {
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// An equal share of the row, however narrow the phone.
+class _Tool extends StatelessWidget {
+  const _Tool({
+    required this.tooltip,
+    required this.icon,
+    required this.onPressed,
+  });
+
+  final String tooltip;
+  final Widget icon;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Expanded(
+      child: Center(
+        child: IconButton(
+          tooltip: tooltip,
+          padding: EdgeInsets.zero,
+          icon: icon,
+          onPressed: onPressed,
         ),
       ),
     );

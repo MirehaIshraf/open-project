@@ -1,9 +1,12 @@
 import 'dart:math';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
 import 'ambience.dart';
+import 'glow.dart';
+import 'mesh.dart';
 import 'posters.dart';
 
 /// Sky colours through the day: top, middle, low, horizon.
@@ -313,7 +316,7 @@ class Scenery {
 
   void sky() {
     canvas.drawRect(
-      Offset.zero & size,
+      Rect.fromLTRB(0, 0, w, h * 0.45),
       Paint()
         ..shader = ui.Gradient.linear(
           Offset.zero,
@@ -373,15 +376,7 @@ class Scenery {
   }
 
   void _glow(Offset p, double r, Color color, double alpha) =>
-      canvas.drawCircle(
-        p,
-        r,
-        Paint()
-          ..shader = ui.Gradient.radial(p, r, [
-            color.withValues(alpha: alpha),
-            color.withValues(alpha: 0),
-          ]),
-      );
+      Glow.paint(canvas, p, r, color, alpha);
 
   void clouds() {
     final heavy = switch (a.weather) {
@@ -484,29 +479,34 @@ class Scenery {
 
   void land() {
     final colors = _ground;
-    Path hill(double Function(double x) y) {
-      final path = Path()..moveTo(-12, h);
+    // Each hill ends at [foot], hidden behind the next one.
+    Path hill(double Function(double x) y, double foot) {
+      final path = Path()..moveTo(-12, h * foot);
       for (var i = 0; i <= 28; i++) {
         final x = -12 + (w + 24) * i / 28;
         path.lineTo(x, y(x));
       }
       return path
-        ..lineTo(w + 12, h)
+        ..lineTo(w + 12, h * foot)
         ..close();
     }
 
     double wave(double x, double at, double size, double turns, double shift) =>
         h * (at + size * sin(x / w * turns + shift));
-    canvas.drawPath(hill((x) => ridge(size, x)), Paint()..color = colors[0]);
+    canvas.drawPath(
+      hill((x) => ridge(size, x), 0.53),
+      Paint()..color = colors[0],
+    );
     // Nearer hills slide further, so the land has depth when you tilt.
     final layers = <(double Function(double), double)>[
       ((x) => wave(x, 0.505, 0.018, 4.2, 2.4), 5),
       ((x) => wave(x, 0.645, 0.02, 3.6, 0.4), 10),
       ((x) => wave(x, 0.77, 0.018, 3.8, 3.2), 15),
     ];
+    const feet = [0.67, 0.79, 0.89];
     for (final (i, (y, slide)) in layers.indexed) {
       canvas.drawPath(
-        hill((x) => y(x - tilt.dx * slide)),
+        hill((x) => y(x - tilt.dx * slide), feet[i]),
         Paint()..color = colors[i + 1],
       );
       if (i == 1 && a.blow == 0) {
@@ -520,7 +520,7 @@ class Scenery {
     }
     _growth(layers);
     canvas.drawPath(
-      hill((x) => wave(x, 0.872, 0.014, 4, 1.2)),
+      hill((x) => wave(x, 0.872, 0.014, 4, 1.2), 1),
       Paint()..color = _mix(const Color(0xFF2A1B38), colors[3], 0.12),
     );
   }
@@ -588,6 +588,8 @@ class Scenery {
     }
   }
 
+  static final _flecks = Mesh();
+
   /// Leaves and straw racing sideways.
   void _blown(int count, int from) {
     const colors = [Color(0xFFEDBB55), Color(0xFF7FA86B), Color(0xFFC9744C)];
@@ -597,19 +599,16 @@ class Scenery {
           (k * 0.7548777 * 6311) % (h * 0.9) +
           sin(time * 2.2 + k * 1.7) * (18 + k % 4 * 8);
       final r = 2.6 + k % 3;
-      canvas.save();
-      canvas.translate(x - 30, y);
-      canvas.rotate(time * (3 + k % 4) + k);
-      canvas.drawOval(
-        Rect.fromCenter(
-          center: Offset.zero,
-          width: r * 2.6,
-          height: r * (0.5 + cos(time * 5 + k).abs() * 0.7),
-        ),
-        Paint()..color = colors[k % 3].withValues(alpha: 0.9 * a.amount),
+      _flecks.oval(
+        x - 30,
+        y,
+        r * 2.6,
+        r * (0.5 + cos(time * 5 + k).abs() * 0.7),
+        time * (3 + k % 4) + k,
+        colors[k % 3].withValues(alpha: 0.9 * a.amount),
       );
-      canvas.restore();
     }
+    _flecks.draw(canvas);
   }
 
   /// The wind itself, as long drawn lines that curl at the end.
@@ -642,19 +641,18 @@ class Scenery {
     }
   }
 
+  static final _drops = Float32List(130 * 4);
+
   /// Rain, snow, petals, leaves or mist. The thin [front] layer passes
   /// before the bucket; the rest stays behind it.
   void weather({required bool front}) {
     final amount = a.amount;
     if (amount <= 0.01) return;
-    Offset drop(int i, double speed) {
-      const pad = 30.0;
-      final f = a.fall * speed;
-      return Offset(
-        (i * 0.618034 * 7919 + f.dx) % (w + pad * 2) - pad,
-        (i * 0.7548777 * 6311 + f.dy) % (h + pad * 2) - pad,
-      );
-    }
+    const pad = 30.0;
+    double dropX(int i, double speed) =>
+        (i * 0.618034 * 7919 + a.fall.dx * speed) % (w + pad * 2) - pad;
+    double dropY(int i, double speed) =>
+        (i * 0.7548777 * 6311 + a.fall.dy * speed) % (h + pad * 2) - pad;
 
     final still = tilt.distance < 0.3
         ? const Offset(0, 1)
@@ -672,19 +670,22 @@ class Scenery {
           _blown(front ? 9 : 34, front ? 60 : 0);
           if (!front) _gusts(9);
         }
-        final count = front ? 22 : (storm ? 130 : 85);
-        final points = <Offset>[
-          for (var i = 0; i < count; i++) ...[
-            drop(i, 640 + i % 5 * 70),
-            drop(i, 640 + i % 5 * 70) - down * (front ? 20 : 13),
-          ],
-        ];
-        canvas.drawPoints(
+        final full = front ? 22 : (storm ? 130 : 85);
+        final count = a.detail > 0 ? full : full ~/ 2;
+        final long = front ? 20.0 : 13.0;
+        for (var i = 0; i < count; i++) {
+          final speed = 640.0 + i % 5 * 70;
+          final x = dropX(i, speed), y = dropY(i, speed);
+          _drops[i * 4] = x;
+          _drops[i * 4 + 1] = y;
+          _drops[i * 4 + 2] = x - down.dx * long;
+          _drops[i * 4 + 3] = y - down.dy * long;
+        }
+        canvas.drawRawPoints(
           ui.PointMode.lines,
-          points,
+          Float32List.sublistView(_drops, 0, count * 4),
           Paint()
             ..strokeWidth = front ? 1.5 : 1.1
-            ..strokeCap = StrokeCap.round
             ..color = Color.fromRGBO(
               214,
               228,
@@ -695,13 +696,16 @@ class Scenery {
       case Weather.snow:
         for (var layer = 0; layer < (front ? 1 : 3); layer++) {
           final near = front ? 3 : layer;
-          canvas.drawPoints(
+          final count = front ? 16 : 45;
+          for (var i = 0; i < count; i++) {
+            final speed = 26.0 + near * 20;
+            _drops[i * 2] =
+                dropX(i * 4 + near, speed) + sin(time * 0.8 + i) * 9;
+            _drops[i * 2 + 1] = dropY(i * 4 + near, speed);
+          }
+          canvas.drawRawPoints(
             ui.PointMode.points,
-            [
-              for (var i = 0; i < (front ? 16 : 45); i++)
-                drop(i * 4 + near, 26.0 + near * 20) +
-                    Offset(sin(time * 0.8 + i) * 9, 0),
-            ],
+            Float32List.sublistView(_drops, 0, count * 2),
             Paint()
               ..strokeCap = StrokeCap.round
               ..strokeWidth = 2.0 + near * 1.3
@@ -720,21 +724,31 @@ class Scenery {
             : const [Color(0xFFEDBB55), Color(0xFFE8674A), Color(0xFFA8432F)];
         for (var i = 0; i < (front ? 7 : 26); i++) {
           final k = front ? i + 40 : i;
-          final p =
-              drop(k, 34.0 + k % 4 * 12) + Offset(sin(time * 0.7 + k) * 26, 0);
+          final x = dropX(k, 34.0 + k % 4 * 12) + sin(time * 0.7 + k) * 26;
+          final y = dropY(k, 34.0 + k % 4 * 12);
           final r = (petal ? 3.2 : 4.6) * (front ? 1.3 : 1);
-          canvas.save();
-          canvas.translate(p.dx, p.dy);
-          canvas.rotate(time * (0.6 + k % 3 * 0.4) + k);
-          canvas.drawPath(
-            Path()
-              ..moveTo(-r * 1.4, 0)
-              ..quadraticBezierTo(0, -r * 1.3, r * 1.4, 0)
-              ..quadraticBezierTo(0, r * 1.3 * cos(time + k), -r * 1.4, 0),
-            Paint()..color = colors[k % 3].withValues(alpha: 0.9 * amount),
-          );
-          canvas.restore();
+          // Pointed at both ends, round in between, and turning over.
+          final angle = time * (0.6 + k % 3 * 0.4) + k;
+          final c = cos(angle), s = sin(angle);
+          final color = colors[k % 3]
+              .withValues(alpha: 0.9 * amount)
+              .toARGB32();
+          final turned = cos(time + k);
+          int? from;
+          for (var j = 0; j < 12; j++) {
+            final u = j < 6 ? j / 6 : (12 - j) / 6;
+            final dx = r * 1.4 * (2 * u - 1);
+            final dy = r * 2.6 * u * (1 - u) * (j < 6 ? -1 : turned);
+            final at = _flecks.point(
+              x + dx * c - dy * s,
+              y + dx * s + dy * c,
+              color,
+            );
+            from ??= at;
+          }
+          _flecks.fill(from!);
         }
+        _flecks.draw(canvas);
       case Weather.mist:
         if (front) return;
         for (var i = 0; i < 4; i++) {

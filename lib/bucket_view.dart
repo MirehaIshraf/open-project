@@ -3,16 +3,19 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
-import 'faces.dart';
+import 'balls.dart';
+import 'glow.dart';
+import 'model.dart';
+import 'pace.dart';
+import 'posters.dart';
 import 'scenery.dart';
 import 'wonders.dart';
-import 'model.dart';
-import 'posters.dart';
 import 'world.dart';
 
 const _holdStart = 0.25;
@@ -41,7 +44,12 @@ class BucketView extends StatefulWidget {
 class _BucketViewState extends State<BucketView>
     with SingleTickerProviderStateMixin {
   late final Ticker _ticker;
+  late final _pace = Pace((detail) => _world.ambience.detail = detail);
   Duration _last = Duration.zero;
+
+  /// Something is open on top, such as a sheet with a keyboard.
+  bool _covered = false;
+  bool _skipped = false;
 
   int? _pointer;
   Offset _down = Offset.zero;
@@ -51,6 +59,9 @@ class _BucketViewState extends State<BucketView>
   DateTime _lastKnock = DateTime(0);
 
   final Map<String, ui.Image?> _photos = {};
+  Future<void> _loading = Future.value();
+  final _balls = Balls();
+  final _backdrop = _Backdrop();
 
   BucketWorld get _world => widget.world;
 
@@ -60,6 +71,14 @@ class _BucketViewState extends State<BucketView>
     widget.store.addListener(_sync);
     _world.onKnock = _knock;
     _ticker = createTicker(_tick)..start();
+    // Debug builds are slow on every phone.
+    if (!kDebugMode) _pace.start();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _covered = !(ModalRoute.isCurrentOf(context) ?? true);
   }
 
   @override
@@ -67,9 +86,12 @@ class _BucketViewState extends State<BucketView>
     widget.store.removeListener(_sync);
     _world.onKnock = null;
     _ticker.dispose();
+    if (!kDebugMode) _pace.stop();
     for (final p in _photos.values) {
       p?.dispose();
     }
+    _balls.dispose();
+    _backdrop.dispose();
     super.dispose();
   }
 
@@ -82,6 +104,7 @@ class _BucketViewState extends State<BucketView>
 
   void _sync() {
     _world.sync(widget.store.inBucket, widget.store.inSky);
+    _balls.keep({for (final b in _world.bodies) b.orb.id});
     final wanted = <String>{};
     for (final b in _world.bodies) {
       final a = b.orb.poster == null ? b.orb.photo : null;
@@ -89,7 +112,8 @@ class _BucketViewState extends State<BucketView>
       wanted.add(a.file);
       if (!_photos.containsKey(a.file)) {
         _photos[a.file] = null;
-        unawaited(_loadPhoto(a));
+        // One at a time: many big photos at once could fill the memory.
+        _loading = _loading.then((_) => _loadPhoto(a));
       }
     }
     _photos.removeWhere((file, image) {
@@ -100,6 +124,7 @@ class _BucketViewState extends State<BucketView>
   }
 
   Future<void> _loadPhoto(Attachment a) async {
+    if (!mounted || !_photos.containsKey(a.file)) return;
     try {
       final bytes = await File(widget.store.pathOf(a)).readAsBytes();
       final codec = await ui.instantiateImageCodec(bytes, targetWidth: 200);
@@ -116,6 +141,9 @@ class _BucketViewState extends State<BucketView>
   }
 
   void _tick(Duration now) {
+    // Half the pace is enough behind a sheet, and leaves room for typing.
+    _skipped = _covered && !_skipped;
+    if (_skipped) return;
     final dt = (now - _last).inMicroseconds / 1e6;
     _last = now;
     final pressed = _pressed;
@@ -210,7 +238,10 @@ class _BucketViewState extends State<BucketView>
     return LayoutBuilder(
       builder: (context, box) {
         final first = _world.size == Size.zero;
-        _world.layout(box.biggest);
+        _world.layout(
+          box.biggest,
+          inset: MediaQuery.viewPaddingOf(context).bottom,
+        );
         if (first) _sync();
         return Semantics(
           label:
@@ -224,15 +255,21 @@ class _BucketViewState extends State<BucketView>
             onPointerCancel: (e) {
               if (e.pointer == _pointer) _release();
             },
-            child: CustomPaint(
-              size: Size.infinite,
-              painter: _BucketPainter(
-                _world,
-                _photos,
-                () => (
-                  id: _pressed?.orb.id,
-                  progress: ((_held - _holdStart) / (_holdEnd - _holdStart))
-                      .clamp(0.0, 1.0),
+            // The scene repaints every frame; nothing else should.
+            child: RepaintBoundary(
+              child: CustomPaint(
+                size: Size.infinite,
+                painter: _BucketPainter(
+                  _world,
+                  _balls,
+                  _backdrop,
+                  _photos,
+                  MediaQuery.devicePixelRatioOf(context),
+                  () => (
+                    id: _pressed?.orb.id,
+                    progress: ((_held - _holdStart) / (_holdEnd - _holdStart))
+                        .clamp(0.0, 1.0),
+                  ),
                 ),
               ),
             ),
@@ -243,19 +280,93 @@ class _BucketViewState extends State<BucketView>
   }
 }
 
+/// Keeps the background as a picture, for phones that are too slow to paint it
+/// every time. It is renewed on every third frame.
+class _Backdrop {
+  static const _sharpness = 1.5;
+  ui.Image? _image;
+  Size _size = Size.zero;
+  int _age = 0;
+  bool _broken = false;
+
+  void paint(Canvas canvas, Size size, void Function(Canvas) scene) {
+    if (_broken) return scene(canvas);
+    try {
+      if (_image == null || _size != size || ++_age >= 3) {
+        final recorder = ui.PictureRecorder();
+        scene(Canvas(recorder)..scale(_sharpness));
+        final picture = recorder.endRecording();
+        final fresh = picture.toImageSync(
+          (size.width * _sharpness).ceil(),
+          (size.height * _sharpness).ceil(),
+        );
+        picture.dispose();
+        dispose();
+        _image = fresh;
+        _size = size;
+        _age = 0;
+      }
+      canvas.drawImageRect(
+        _image!,
+        Offset.zero & size * _sharpness,
+        Offset.zero & size,
+        Paint()..filterQuality = FilterQuality.low,
+      );
+    } catch (e) {
+      debugPrint('The background is painted directly: $e');
+      _broken = true;
+      dispose();
+      scene(canvas);
+    }
+  }
+
+  void dispose() {
+    _image?.dispose();
+    _image = null;
+  }
+}
+
 class _BucketPainter extends CustomPainter {
-  _BucketPainter(this.w, this.photos, this.hold) : super(repaint: w);
+  _BucketPainter(
+    this.w,
+    this.balls,
+    this.backdrop,
+    this.photos,
+    this.pixelRatio,
+    this.hold,
+  ) : super(repaint: w);
 
   final BucketWorld w;
+  final Balls balls;
+  final _Backdrop backdrop;
   final Map<String, ui.Image?> photos;
+  final double pixelRatio;
   final ({String? id, double progress}) Function() hold;
-  final Map<String, (String, double, TextPainter)> _labels = {};
+
+  /// Every small light in the sky, drawn together.
+  static final _lights = Glow();
 
   @override
   bool shouldRepaint(_BucketPainter old) => true;
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (w.ambience.detail == 0) {
+      backdrop.paint(canvas, size, (c) => _scene(c, size));
+    } else {
+      _scene(canvas, size);
+    }
+    _bucket(canvas, size);
+    if (w.ambience.detail > 1) {
+      Scenery(canvas, size, w.ambience, w.time, w.gravity).weather(front: true);
+    }
+    for (final f in w.flights) {
+      _flight(canvas, f);
+    }
+  }
+
+  /// Everything behind the bucket.
+  void _scene(Canvas canvas, Size size) {
     final scenery = Scenery(canvas, size, w.ambience, w.time, w.gravity);
     scenery.sky();
     _background(canvas, size);
@@ -272,8 +383,12 @@ class _BucketPainter extends CustomPainter {
     paintTheLiftedOne(canvas, size, w.ambience, w.time, w.gravity);
     scenery.weather(front: false);
     // Behind the bucket only: the balls stay clean and bright.
-    Grain.paint(canvas, Offset.zero & size, strength: 0.55);
+    if (w.ambience.detail > 0) {
+      Grain.paint(canvas, Offset.zero & size, strength: 0.55);
+    }
+  }
 
+  void _bucket(Canvas canvas, Size size) {
     final rimH = w.topHalf * 0.22 * (0.85 + 0.3 * w.gravity.dy.clamp(0, 1));
     final rim = Rect.fromCenter(
       center: Offset(w.cx, w.top),
@@ -327,16 +442,18 @@ class _BucketPainter extends CustomPainter {
         ..color = const Color(0x66FFFFFF),
     );
 
-    final h = hold();
-    for (final b in w.bodies) {
-      _orb(canvas, b, b.orb.id == h.id ? h.progress : 0);
-    }
+    balls.paint(
+      canvas,
+      w,
+      pixelRatio: pixelRatio,
+      photoOf: (o) {
+        final photo = o.poster == null ? o.photo : null;
+        return photo == null ? null : photos[photo.file];
+      },
+      hold: hold(),
+    );
     _glass(canvas, body, rim, base);
     canvas.restore();
-    scenery.weather(front: true);
-    for (final f in w.flights) {
-      _flight(canvas, f);
-    }
   }
 
   void _background(Canvas canvas, Size size) {
@@ -355,23 +472,18 @@ class _BucketPainter extends CustomPainter {
         size.height * 0.4 * ((i * 0.7548777) % 1),
       );
       final twinkle = 0.5 + 0.5 * sin(w.time * 0.9 + i * 1.7);
-      canvas.drawCircle(
+      _lights.add(
         p,
-        near ? 1.1 : 0.6,
-        Paint()
-          ..color = Color.fromRGBO(
-            255,
-            255,
-            255,
-            (0.15 + 0.4 * twinkle) * night,
-          ),
+        near ? 1.9 : 1.05,
+        Colors.white,
+        (0.2 + 0.5 * twinkle) * night,
       );
     }
     _galaxy(canvas, size, night);
   }
 
-  /// Galaxy stars as (distance, angle), in three sizes.
-  static final List<List<(double, double)>> _galaxyStars = () {
+  /// Galaxy stars in three sizes, as x and y on a flat round disc.
+  static final List<Float32List> _galaxyStars = () {
     final random = Random(7);
     double bell() =>
         (random.nextDouble() + random.nextDouble() + random.nextDouble()) /
@@ -379,7 +491,7 @@ class _BucketPainter extends CustomPainter {
         1;
     return [
       for (final count in const [520, 200, 46])
-        [
+        _disc([
           for (var i = 0; i < count; i++)
             if (i % 5 == 0)
               // The crowded middle.
@@ -389,9 +501,24 @@ class _BucketPainter extends CustomPainter {
                 final d = 0.08 + 0.92 * pow(random.nextDouble(), 0.8);
                 return [(d + bell() * 0.1, _arm(i % 2, d) + bell() * 0.55)];
               }(),
-        ],
+        ]),
     ];
   }();
+
+  /// Soft dust along both arms.
+  static final Float32List _galaxyDust = _disc([
+    for (var arm = 0; arm < 2; arm++)
+      for (var i = 1; i <= 11; i++) (i / 12, _arm(arm, i / 12)),
+  ]);
+
+  static Float32List _disc(List<(double, double)> polar) =>
+      Float32List.fromList([
+        for (final (d, a) in polar) ...[d * cos(a), d * sin(a)],
+      ]);
+
+  static final List<Float32List> _galaxyPlaces = [
+    for (final stars in _galaxyStars) Float32List(stars.length),
+  ];
 
   static double _arm(int arm, double d) => arm * pi + 4.6 * sqrt(d);
 
@@ -406,47 +533,44 @@ class _BucketPainter extends CustomPainter {
       size.height * 0.225 + (w.gravity.dy - 1) * 12,
     );
     final spin = w.time * 0.025 + w.ambience.hour / 24 * 2 * pi;
+    final s = sin(spin), c = cos(spin);
     final tiltX = cos(-0.42), tiltY = sin(-0.42);
-    Offset at(double d, double a) {
-      final x = cos(a + spin) * d * radius;
-      final y = sin(a + spin) * d * radius * 0.4;
-      return centre + Offset(x * tiltX - y * tiltY, x * tiltY + y * tiltX);
-    }
+    // Turn the disc, flatten it, and tilt it, all in one step.
+    final xx = radius * (c * tiltX - 0.4 * s * tiltY);
+    final xy = -radius * (s * tiltX + 0.4 * c * tiltY);
+    final yx = radius * (c * tiltY + 0.4 * s * tiltX);
+    final yy = radius * (0.4 * c * tiltX - s * tiltY);
 
-    void glow(Offset p, double r, Color color, double alpha) {
-      canvas.drawCircle(
-        p,
-        r,
-        Paint()
-          ..shader = ui.Gradient.radial(p, r, [
-            color.withValues(alpha: alpha * light),
-            color.withValues(alpha: 0),
-          ]),
+    for (var i = 0; i < _galaxyDust.length; i += 2) {
+      final step = i ~/ 2 % 11 + 1;
+      final d = step / 12;
+      final x = _galaxyDust[i], y = _galaxyDust[i + 1];
+      _lights.add(
+        centre + Offset(x * xx + y * xy, x * yx + y * yy),
+        radius * (0.27 - 0.1 * d),
+        step.isEven ? const Color(0xFF7C6BFF) : const Color(0xFFE07BB5),
+        0.15 * (1.1 - d) * light,
       );
     }
-
-    // Soft dust along both arms.
-    for (var arm = 0; arm < 2; arm++) {
-      for (var i = 1; i <= 11; i++) {
-        final d = i / 12;
-        glow(
-          at(d, _arm(arm, d)),
-          radius * (0.27 - 0.1 * d),
-          i.isEven ? const Color(0xFF7C6BFF) : const Color(0xFFE07BB5),
-          0.15 * (1.1 - d),
-        );
-      }
-    }
-    glow(centre, radius * 0.42, const Color(0xFFFFC9A8), 0.32);
-    glow(centre, radius * 0.15, const Color(0xFFFFF3E2), 0.8);
+    _lights
+      ..add(centre, radius * 0.42, const Color(0xFFFFC9A8), 0.32 * light)
+      ..add(centre, radius * 0.15, const Color(0xFFFFF3E2), 0.8 * light)
+      ..draw(canvas);
 
     const widths = [0.9, 1.5, 2.3];
     const alphas = [0.5, 0.65, 0.9];
     const colors = [Color(0xFFD9D6FF), Color(0xFFFFE6DC), Color(0xFFFFFFFF)];
-    for (var layer = 0; layer < 3; layer++) {
-      canvas.drawPoints(
+    // The faintest ones are the first to go on a slow phone.
+    for (var layer = w.ambience.detail > 0 ? 0 : 1; layer < 3; layer++) {
+      final stars = _galaxyStars[layer], at = _galaxyPlaces[layer];
+      for (var i = 0; i < stars.length; i += 2) {
+        final x = stars[i], y = stars[i + 1];
+        at[i] = centre.dx + x * xx + y * xy;
+        at[i + 1] = centre.dy + x * yx + y * yy;
+      }
+      canvas.drawRawPoints(
         ui.PointMode.points,
-        [for (final (d, a) in _galaxyStars[layer]) at(d, a)],
+        at,
         Paint()
           ..strokeCap = StrokeCap.round
           ..strokeWidth = widths[layer]
@@ -479,63 +603,63 @@ class _BucketPainter extends CustomPainter {
           [0, 0.6, 1],
         ),
     );
-    final glow = m.size * 6;
-    canvas.drawCircle(
-      head,
-      glow,
-      Paint()
-        ..shader = ui.Gradient.radial(head, glow, [
-          Color.fromRGBO(255, 240, 220, 0.7 * light),
-          const Color(0x00FFF0DC),
-        ]),
-    );
+    Glow.paint(canvas, head, m.size * 6, const Color(0xFFFFF0DC), 0.7 * light);
   }
+
+  /// Beyond this many, the oldest stars are only points of light.
+  static const _nearStars = 60;
 
   void _sky(Canvas canvas) {
     final flying = {for (final f in w.flights) f.orb.id};
-    for (final s in w.stars) {
+    double size(Orb s) =>
+        5 * (0.85 + 0.15 * sin(w.time * 1.6 + s.id.hashCode % 7));
+    final far = max(0, w.stars.length - _nearStars);
+    for (final (i, s) in w.stars.indexed) {
       if (flying.contains(s.id)) continue;
-      final pulse = 0.85 + 0.15 * sin(w.time * 1.6 + s.id.hashCode % 7);
-      _star(canvas, w.starPosition(s), 5 * pulse, s.kind.color);
+      final at = w.starPosition(s);
+      _lights.add(at, size(s) * 3, s.kind.color, 0.5);
+      if (i < far) _lights.add(at, 4, Colors.white, 0.9);
+    }
+    _lights.draw(canvas);
+    for (final s in w.stars.skip(far)) {
+      if (flying.contains(s.id)) continue;
+      _star(canvas, w.starPosition(s), size(s), s.kind.color);
     }
   }
 
+  /// Eight points around a star of size 1, every second one pulled in.
+  static final _starShape = Path()
+    ..addPolygon([
+      for (var i = 0; i < 8; i++)
+        Offset.fromDirection(-pi / 2 + i * pi / 4, i.isEven ? 1.6 : 0.45),
+    ], true);
+
   void _star(Canvas canvas, Offset p, double r, Color color) {
-    canvas.drawCircle(
-      p,
-      r * 3,
-      Paint()
-        ..shader = ui.Gradient.radial(p, r * 3, [
-          color.withValues(alpha: 0.5),
-          color.withValues(alpha: 0),
-        ]),
-    );
-    final path = Path()..moveTo(p.dx, p.dy - r * 1.6);
-    for (var i = 1; i < 8; i++) {
-      final a = -pi / 2 + i * pi / 4;
-      final d = i.isEven ? r * 1.6 : r * 0.45;
-      path.lineTo(p.dx + cos(a) * d, p.dy + sin(a) * d);
-    }
+    canvas.save();
+    canvas.translate(p.dx, p.dy);
+    canvas.scale(r);
     canvas.drawPath(
-      path..close(),
+      _starShape,
       Paint()..color = Color.lerp(color, Colors.white, 0.55)!,
     );
+    canvas.restore();
   }
 
   void _shadow(Canvas canvas, Rect base) {
     // One long shadow, thrown by the light on the horizon.
     final y = base.bottom + _foot - 4;
-    canvas.drawPath(
-      Path()
-        ..moveTo(base.left + 12, y - 8)
-        ..lineTo(base.right - 8, y - 12)
-        ..lineTo(base.right + base.width * 0.42, y + 14)
-        ..lineTo(base.right + base.width * 0.1, y + 26)
-        ..close(),
-      Paint()
-        ..color = const Color(0x70140C22)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3),
-    );
+    // Two thin layers make a soft edge, without a costly blur.
+    for (final out in const [2.0, -1.5]) {
+      canvas.drawPath(
+        Path()
+          ..moveTo(base.left + 12 - out * 2, y - 8 - out)
+          ..lineTo(base.right - 8, y - 12 - out)
+          ..lineTo(base.right + base.width * 0.42 + out * 2, y + 14)
+          ..lineTo(base.right + base.width * 0.1, y + 26 + out)
+          ..close(),
+        Paint()..color = const Color(0x40140C22),
+      );
+    }
   }
 
   void _handle(Canvas canvas, Rect rim) {
@@ -571,204 +695,6 @@ class _BucketPainter extends CustomPainter {
       wire
         ..strokeWidth = 2
         ..color = const Color(0xFFEDA27F),
-    );
-  }
-
-  /// Lub-dub, then rest: 0 to 1.
-  static double _heartbeat(double time) {
-    final t = time % 1.15;
-    double bump(double at) => exp(-pow((t - at) / 0.06, 2).toDouble());
-    return max(bump(0.12), 0.7 * bump(0.36));
-  }
-
-  void _orb(Canvas canvas, Body b, double charge) {
-    final orb = b.orb;
-    final chosen = w.chosenId == orb.id;
-    final held = charge > 0 || identical(w.dragged, b);
-    final glow = chosen || orb.isHeart ? 1.0 : orb.glow(DateTime.now());
-    final beat = orb.isHeart ? _heartbeat(w.time) : 0.0;
-    final color = Color.lerp(
-      const Color(0xFF5E6384),
-      orb.isHeart ? const Color(0xFFF2849A) : orb.kind.color,
-      0.2 + 0.8 * glow,
-    )!;
-    final r = b.r * (1 + 0.12 * charge + 0.07 * beat);
-    final halo = r * (1.32 + charge + 0.35 * beat + (chosen ? 0.5 : 0));
-
-    if (b.vel.dy > 420 && b.pos.dy < w.top) {
-      // New arrivals fall in like meteors.
-      final tail = b.pos - b.vel * 0.16;
-      canvas.drawLine(
-        tail,
-        b.pos,
-        Paint()
-          ..strokeWidth = r * 1.2
-          ..strokeCap = StrokeCap.round
-          ..shader = ui.Gradient.linear(tail, b.pos, [
-            color.withValues(alpha: 0),
-            color.withValues(alpha: 0.6),
-          ]),
-      );
-    }
-    canvas.save();
-    canvas.translate(b.pos.dx, b.pos.dy);
-    canvas.drawCircle(
-      Offset.zero,
-      halo,
-      Paint()
-        ..shader = ui.Gradient.radial(
-          Offset.zero,
-          halo,
-          [
-            color.withValues(alpha: (0.3 + 0.3 * beat) * glow),
-            color.withValues(alpha: 0),
-          ],
-          [0.6, 1],
-        ),
-    );
-    if (b.squash > 0.005) {
-      final a = atan2(b.squashAxis.dy, b.squashAxis.dx);
-      canvas.rotate(a);
-      canvas.scale(1 - b.squash, 1 + b.squash * 0.6);
-      canvas.rotate(-a);
-    }
-
-    final ball = Rect.fromCircle(center: Offset.zero, radius: r);
-    canvas.drawCircle(Offset.zero, r, Paint()..color = color);
-    canvas.save();
-    canvas.clipPath(Path()..addOval(ball));
-    canvas.rotate(w.faceAngle - w.lean);
-    final photo = _photoOf(orb);
-    final picture = photo ?? PosterPrints.of(posterOf(orb));
-    if (picture != null) {
-      final side = min(picture.width, picture.height).toDouble();
-      canvas.drawImageRect(
-        picture,
-        Rect.fromCenter(
-          center: Offset(picture.width / 2, picture.height / 2),
-          width: side,
-          height: side,
-        ),
-        // Sits a little high, above the name.
-        Rect.fromCircle(center: Offset(0, -r * 0.16), radius: r * 1.16),
-        Paint()
-          ..filterQuality = FilterQuality.medium
-          ..color = Color.fromRGBO(0, 0, 0, 0.4 + 0.6 * glow),
-      );
-    }
-    final labelled = b.r > 21;
-    if (labelled) {
-      canvas.drawPath(
-        Path()
-          ..moveTo(-r, r * 0.2)
-          ..quadraticBezierTo(-r * 0.2, r * 0.02, r, r * 0.22)
-          ..lineTo(r, r)
-          ..lineTo(-r, r)
-          ..close(),
-        Paint()..color = color,
-      );
-      _label(canvas, b);
-    }
-    if (photo == null) {
-      canvas.save();
-      canvas.translate(0, labelled ? -r * 0.24 : 0);
-      // Small enough to leave the poster around it in view.
-      canvas.scale(labelled ? 0.72 : 0.9);
-      paintFace(
-        canvas,
-        r,
-        id: orb.id,
-        mood: held
-            ? Mood.held
-            : w.gravity.dy < -0.2 || b.vel.distance > 520
-            ? Mood.wild
-            : glow < 0.5
-            ? Mood.asleep
-            : Mood.calm,
-        blink: (w.time + b.seed) % 4.3 < 0.13,
-        gaze: _gaze(b),
-        blush: orb.isHeart,
-      );
-      canvas.restore();
-    }
-    canvas.restore();
-    // Light from the upper left, so the flat print still reads as a ball.
-    canvas.drawCircle(
-      Offset.zero,
-      r,
-      Paint()
-        ..shader = ui.Gradient.radial(
-          Offset(-r * 0.35, -r * 0.45),
-          r * 1.75,
-          const [Color(0x40FFFFFF), Color(0x00FFFFFF), Color(0x73140C22)],
-          const [0, 0.45, 1],
-        ),
-    );
-    canvas.restore();
-
-    if (charge > 0) {
-      canvas.drawArc(
-        Rect.fromCircle(center: b.pos, radius: r + 7),
-        -pi / 2,
-        2 * pi * charge,
-        false,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeCap = StrokeCap.round
-          ..strokeWidth = 3
-          ..color = Colors.white,
-      );
-    }
-  }
-
-  /// Looks at the ball being dragged, or else drifts around.
-  Offset _gaze(Body b) {
-    final target = w.dragged;
-    if (target != null) {
-      final d = target.pos - b.pos;
-      if (d.distance > 1) {
-        final a = d.direction - w.faceAngle;
-        return Offset(cos(a), sin(a));
-      }
-    }
-    return Offset(
-      sin(w.time * 0.6 + b.seed),
-      0.4 * sin(w.time * 0.43 + b.seed),
-    );
-  }
-
-  ui.Image? _photoOf(Orb o) {
-    final photo = o.poster == null ? o.photo : null;
-    return photo == null ? null : photos[photo.file];
-  }
-
-  void _label(Canvas canvas, Body b) {
-    final cached = _labels[b.orb.id];
-    TextPainter painter;
-    if (cached != null && cached.$1 == b.orb.title && cached.$2 == b.r) {
-      painter = cached.$3;
-    } else {
-      painter = TextPainter(
-        text: TextSpan(
-          text: b.orb.title,
-          style: TextStyle(
-            fontFamily: 'Roboto',
-            fontSize: b.r * 0.29,
-            height: 1.05,
-            fontWeight: FontWeight.w700,
-            color: ink,
-          ),
-        ),
-        textAlign: TextAlign.center,
-        textDirection: TextDirection.ltr,
-        maxLines: 2,
-        ellipsis: '…',
-      )..layout(maxWidth: b.r * 1.45);
-      _labels[b.orb.id] = (b.orb.title, b.r, painter);
-    }
-    painter.paint(
-      canvas,
-      Offset(-painter.width / 2, b.r * 0.49 - painter.height / 2),
     );
   }
 
@@ -885,11 +811,8 @@ class _BucketPainter extends CustomPainter {
         Paint()..color = f.orb.kind.color.withValues(alpha: 0.35 * k),
       );
     }
-    _star(
-      canvas,
-      at(f.t),
-      ui.lerpDouble(f.r * 0.6, 5.5, f.t)!,
-      f.orb.kind.color,
-    );
+    final r = ui.lerpDouble(f.r * 0.6, 5.5, f.t)!;
+    Glow.paint(canvas, at(f.t), r * 3, f.orb.kind.color, 0.5);
+    _star(canvas, at(f.t), r, f.orb.kind.color);
   }
 }

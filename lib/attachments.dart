@@ -33,8 +33,14 @@ class AttachmentTile extends StatelessWidget {
               : InteractiveViewer(
                   maxScale: 6,
                   child: Center(
-                    child: Image.file(
-                      File(path),
+                    // Sharp enough to zoom, small enough for any phone.
+                    child: Image(
+                      image: ResizeImage(
+                        FileImage(File(path)),
+                        width: 3000,
+                        height: 3000,
+                        policy: ResizeImagePolicy.fit,
+                      ),
                       errorBuilder: (_, _, _) =>
                           const Text('This photo could not be opened.'),
                     ),

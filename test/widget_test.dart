@@ -3,14 +3,25 @@ import 'dart:math';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:open_project/alarm_sheet.dart';
 import 'package:open_project/ambience.dart';
+import 'package:open_project/bucket_view.dart';
 import 'package:open_project/faces.dart';
 import 'package:open_project/flash_card.dart';
+import 'package:open_project/glow.dart';
+import 'package:open_project/home.dart';
+import 'package:open_project/list_page.dart';
 import 'package:open_project/main.dart';
 import 'package:open_project/model.dart';
 import 'package:open_project/notifier.dart';
+import 'package:open_project/orb_sheet.dart';
+import 'package:open_project/pace.dart';
+import 'package:open_project/posters.dart';
+import 'package:open_project/quote_page.dart';
+import 'package:open_project/sketch_page.dart';
 import 'package:open_project/thoughts.dart';
 import 'package:open_project/wonders.dart';
 import 'package:open_project/world.dart';
@@ -28,6 +39,20 @@ class MemoryStore extends BucketStore {
   MemoryStore(super.root);
   @override
   Future<void> write(String json) async {}
+}
+
+/// A phone with slow or full storage.
+class SlowStore extends BucketStore {
+  SlowStore(super.root);
+  final List<String> written = [];
+  bool full = false;
+
+  @override
+  Future<void> write(String json) async {
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    if (full) throw const FileSystemException('No space left');
+    written.add(json);
+  }
 }
 
 void main() {
@@ -61,6 +86,88 @@ void main() {
     expect(kept.single.readAsStringSync(), '{oops');
   });
 
+  test('a damaged file is brought back from the last good copy', () async {
+    final first = BucketStore(dir);
+    await first.load();
+    first.put(orb('a', title: 'Learn piano'));
+    await first.flushed();
+    // Opening it again keeps a copy of what was read.
+    await BucketStore(dir).load();
+    final file = File('${dir.path}/bucket.json');
+    file.writeAsStringSync(file.readAsStringSync().substring(0, 40));
+
+    final store = BucketStore(dir);
+    await store.load();
+    await store.flushed();
+    expect(store.recovered, isTrue);
+    expect(store.inBucket.single.title, 'Learn piano');
+
+    final again = BucketStore(dir);
+    await again.load();
+    expect(again.recovered, isFalse);
+    expect(again.inBucket.single.title, 'Learn piano');
+  });
+
+  test('one damaged plan does not take the others with it', () async {
+    final first = BucketStore(dir);
+    await first.load();
+    first.put(orb('a', title: 'One'));
+    first.put(orb('b', title: 'Two'));
+    first.put(orb('c', title: 'Three'));
+    await first.flushed();
+    final file = File('${dir.path}/bucket.json');
+    final damaged = file.readAsStringSync().replaceFirst('"Two"', '7');
+    file.writeAsStringSync(damaged);
+
+    final store = BucketStore(dir);
+    await store.load();
+    await store.flushed();
+    expect(store.recovered, isTrue);
+    expect([for (final o in store.inBucket) o.title], ['One', 'Three']);
+    final kept = dir.listSync().whereType<File>().where(
+      (f) => f.path.endsWith('.broken'),
+    );
+    expect(kept.single.readAsStringSync(), damaged);
+  });
+
+  test(
+    'fast typing never builds a queue, and the last letter is kept',
+    () async {
+      final store = SlowStore(dir);
+      for (var i = 0; i < 200; i++) {
+        store.put(orb('a', title: 'Letter $i'));
+        if (i % 50 == 0) await Future<void>.delayed(Duration.zero);
+      }
+      await store.flushed();
+      expect(store.written.length, lessThan(5));
+      expect(store.written.last, contains('Letter 199'));
+    },
+  );
+
+  test('a full phone loses no files, and saving is tried again', () async {
+    final store = SlowStore(dir);
+    await store.load();
+    final slot = store.newMediaPath('pdf');
+    File(slot.path).writeAsStringSync('x');
+    final o = orb('a').copyWith(
+      attachments: [
+        Attachment(kind: AttachmentKind.pdf, name: 'x.pdf', file: slot.file),
+      ],
+    );
+    store.put(o);
+    await store.flushed();
+    store.full = true;
+    await store.delete(o);
+    expect(store.saveError, isNotNull);
+    expect(File(slot.path).existsSync(), isTrue);
+    store
+      ..full = false
+      ..saveAgain();
+    await store.flushed();
+    expect(store.saveError, isNull);
+    expect(store.written.last, '[]');
+  });
+
   test('deleting an orb deletes its files', () async {
     final store = BucketStore(dir);
     await store.load();
@@ -83,7 +190,7 @@ void main() {
     expect(old.glow(now), 0.25);
   });
 
-  for (final count in [1, 12, 80]) {
+  for (final count in [1, 12, 80, 300]) {
     test('$count orbs stay inside the bucket, even when tossed', () {
       final world = BucketWorld()
         ..layout(const Size(400, 850))
@@ -310,10 +417,12 @@ void main() {
       for (var i = 0; i < 12; i++) {
         final recorder = ui.PictureRecorder();
         final canvas = Canvas(recorder)..translate(40, 40);
-        paintFace(
+        final id = '${1734300000000000 + i * 7919131}';
+        paintFace(canvas, 40, id: id, mood: Mood.calm, blink: false);
+        paintGaze(
           canvas,
           40,
-          id: '${1734300000000000 + i * 7919131}',
+          id: id,
           mood: Mood.calm,
           blink: false,
           gaze: Offset.zero,
@@ -437,4 +546,192 @@ void main() {
       }
     }
   });
+
+  test('detail drops on a slow phone, and never flickers', () {
+    final changes = <int>[];
+    final pace = Pace(changes.add);
+    void run(int frames, int micros) {
+      for (var i = 0; i < frames; i++) {
+        pace.add(micros);
+      }
+    }
+
+    // A slow start and a single stumble are forgiven.
+    run(60, 60000);
+    run(2000, 8000);
+    run(60, 30000);
+    run(2000, 8000);
+    expect(changes, isEmpty);
+    run(200, 25000);
+    expect(changes, [1]);
+    run(200, 25000);
+    expect(changes, [1, 0]);
+    run(200, 25000);
+    expect(changes, [1, 0]);
+    // With plenty of time left it tries once more.
+    run(90 * 31, 3000);
+    expect(changes, [1, 0, 1]);
+    run(200, 25000);
+    run(90 * 80, 3000);
+    expect(changes, [1, 0, 1, 0]);
+  });
+
+  test('only changed alarms are sent to the phone', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    AndroidFlutterLocalNotificationsPlugin.registerWith();
+    final calls = <String>[];
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const alarms = MethodChannel('dexterous.com/flutter/local_notifications');
+    const zone = MethodChannel('flutter_timezone');
+    messenger.setMockMethodCallHandler(alarms, (call) async {
+      final id = (call.arguments as Map?)?['id'];
+      if (call.method == 'zonedSchedule') calls.add('set');
+      if (call.method == 'cancel') calls.add('cancel ${id == 77 ? 77 : ''}');
+      if (call.method.startsWith('cancelAll')) calls.add(call.method);
+      return switch (call.method) {
+        'initialize' || 'canScheduleExactNotifications' => true,
+        'pendingNotificationRequests' => [
+          {'id': 77, 'title': 'Old', 'body': '', 'payload': ''},
+        ],
+        _ => null,
+      };
+    });
+    messenger.setMockMethodCallHandler(
+      zone,
+      (_) async => {'identifier': 'Asia/Dhaka'},
+    );
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(alarms, null);
+      messenger.setMockMethodCallHandler(zone, null);
+    });
+
+    final store = MemoryStore(dir);
+    final morning = orb('a').copyWith(
+      reminder: () => const Reminder(hour: 8, minute: 0, days: {1, 2}),
+    );
+    store.put(morning);
+    final notifier = Notifier(store);
+    await notifier.start();
+    await notifier.sync();
+    // The old one goes, both weekdays are set.
+    expect(calls, ['cancel 77', 'set', 'set']);
+    calls.clear();
+    await notifier.sync();
+    expect(calls, isEmpty);
+    store.put(
+      morning.copyWith(
+        reminder: () => const Reminder(hour: 8, minute: 0, days: {1, 2, 5}),
+      ),
+    );
+    await notifier.sync();
+    expect(calls, ['set']);
+    calls.clear();
+    store.put(morning.copyWith(reminder: () => null));
+    await notifier.sync();
+    expect(calls, ['cancel ', 'cancel ', 'cancel ']);
+  });
+
+  testWidgets('the bucket can be painted at every level of detail', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      await Grain.load();
+      await Glow.load();
+      await PosterPrints.load();
+    });
+    final store = MemoryStore(dir);
+    for (var i = 0; i < 12; i++) {
+      store.put(orb('$i', title: 'Plan $i'));
+    }
+    for (var i = 0; i < 80; i++) {
+      store.put(orb('star $i').copyWith(doneAt: DateTime.now()));
+    }
+    for (final weather in Weather.values) {
+      final world = BucketWorld(
+        ambience: Ambience(clock: () => DateTime(2026, 1, 3, 22)),
+      )..ambience.setWeather(weather);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: BucketView(
+            key: ValueKey(weather),
+            store: store,
+            world: world,
+            onOpen: (_) {},
+            onLaunch: (_) {},
+          ),
+        ),
+      );
+      for (var detail = 2; detail >= 0; detail--) {
+        world.ambience.detail = detail;
+        for (var i = 0; i < 12; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        }
+        expect(tester.takeException(), isNull);
+      }
+      await tester.pumpWidget(const SizedBox());
+      world.dispose();
+    }
+  });
+
+  for (final (size, scale) in const [
+    (Size(320, 480), 2.0),
+    (Size(360, 640), 1.0),
+    (Size(360, 640), 2.0),
+    (Size(673, 841), 1.3),
+    (Size(1280, 800), 1.0),
+  ]) {
+    testWidgets('every screen fits ${size.width.toInt()} by '
+        '${size.height.toInt()} with text at $scale', (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      const bars = FakeViewPadding(top: 28, bottom: 48);
+      tester.view.padding = bars;
+      tester.view.viewPadding = bars;
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearAllTestValues);
+      final store = MemoryStore(dir);
+      final mine = orb('a', title: 'A rather long plan about sailing').copyWith(
+        note: 'A long note ' * 20,
+        quotes: ['Go slowly, and then go a little slower than that', 'Yes'],
+        reminder: () =>
+            const Reminder(hour: 18, minute: 30, days: {1, 2, 3, 4, 6}),
+      );
+      store.put(mine);
+      await tester.pumpWidget(BucketApp(store: store, useSensors: false));
+      Future<void> run(int frames) async {
+        for (var i = 0; i < frames; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+      }
+
+      await run(20);
+      final context = tester.element(find.byType(HomePage));
+      final card = CardData(orb: mine, words: mine.quotes.first);
+      for (final open in <void Function()>[
+        () => showOrbSheet(context, store),
+        () => showOrbSheet(context, store, orb: mine),
+        () => showAlarmSheet(context, mine.reminder),
+        () => showDeck(context, store, [card]),
+        () => openQuotePage(context, words: mine.quotes.first),
+        () => openSketchpad(context),
+        () => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => ListPage(store: store, onOpen: (_) async {}),
+          ),
+        ),
+      ]) {
+        open();
+        await run(45);
+        tester.view.viewInsets = FakeViewPadding(bottom: size.height * 0.42);
+        await run(10);
+        tester.view.resetViewInsets();
+        await run(10);
+        Navigator.of(context).popUntil((r) => r.isFirst);
+        await run(45);
+      }
+    });
+  }
 }

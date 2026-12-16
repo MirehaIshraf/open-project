@@ -176,6 +176,8 @@ class _AlarmSheetState extends State<_AlarmSheet> {
     final reminder = _reminder;
     final valid = reminder.nextAfter(DateTime.now()) != null;
     return SingleChildScrollView(
+      // Clear of the phone's own buttons.
+      padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -207,9 +209,14 @@ class _AlarmSheetState extends State<_AlarmSheet> {
             padding: const EdgeInsets.fromLTRB(24, 4, 24, 20),
             child: Column(
               children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [for (var d = 1; d <= 7; d++) _day(d)],
+                LayoutBuilder(
+                  builder: (_, box) => Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      for (var d = 1; d <= 7; d++)
+                        _day(d, min(42, box.maxWidth / 7 - 3)),
+                    ],
+                  ),
                 ),
                 const SizedBox(height: 8),
                 TextButton.icon(
@@ -280,26 +287,36 @@ class _AlarmSheetState extends State<_AlarmSheet> {
               padding: const EdgeInsets.only(top: 112),
               child: Column(
                 children: [
-                  Text(
-                    _mood,
-                    style: text.bodyLarge?.copyWith(
-                      color: Colors.white,
-                      shadows: shadow,
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: _type,
-                    child: Text(
-                      time,
-                      style: text.headlineMedium?.copyWith(
-                        fontSize: 50,
-                        height: 1.1,
-                        color: Colors.white,
-                        shadows: shadow,
+                  Expanded(
+                    // Very large text settings shrink to what the sky holds.
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.topCenter,
+                      child: Column(
+                        children: [
+                          Text(
+                            _mood,
+                            style: text.bodyLarge?.copyWith(
+                              color: Colors.white,
+                              shadows: shadow,
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: _type,
+                            child: Text(
+                              time,
+                              style: text.headlineMedium?.copyWith(
+                                fontSize: 50,
+                                height: 1.1,
+                                color: Colors.white,
+                                shadows: shadow,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
-                  const Spacer(),
                   const Text(
                     'Slide the sky',
                     style: TextStyle(color: Colors.white),
@@ -314,7 +331,7 @@ class _AlarmSheetState extends State<_AlarmSheet> {
     );
   }
 
-  Widget _day(int d) {
+  Widget _day(int d, double side) {
     final on = _days.contains(d);
     return Semantics(
       label: 'Every ${_dayNames[d - 1]}',
@@ -327,18 +344,22 @@ class _AlarmSheetState extends State<_AlarmSheet> {
         onTap: () => _toggleDay(d),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
-          width: 42,
-          height: 42,
+          width: side,
+          height: side,
           alignment: Alignment.center,
+          padding: const EdgeInsets.all(5),
           decoration: BoxDecoration(
             shape: BoxShape.circle,
             color: on ? paper : Colors.white.withValues(alpha: 0.07),
           ),
-          child: Text(
-            _dayNames[d - 1][0],
-            style: TextStyle(
-              fontWeight: FontWeight.w600,
-              color: on ? ink : Colors.white70,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              _dayNames[d - 1][0],
+              style: TextStyle(
+                fontWeight: FontWeight.w600,
+                color: on ? ink : Colors.white70,
+              ),
             ),
           ),
         ),

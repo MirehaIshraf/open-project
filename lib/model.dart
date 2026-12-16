@@ -223,7 +223,8 @@ class Orb {
     id: j['id'] as String,
     title: j['title'] as String,
     note: j['note'] as String,
-    kind: OrbKind.values.byName(j['kind'] as String),
+    // A kind this version does not know yet still deserves its ball.
+    kind: OrbKind.values.asNameMap()[j['kind']] ?? OrbKind.random,
     attachments: [
       for (final a in j['attachments'] as List)
         Attachment.fromJson(a as Map<String, dynamic>),
@@ -246,12 +247,20 @@ class BucketStore extends ChangeNotifier {
 
   final Directory root;
   final List<Orb> _orbs = [];
-  Future<void> _lastWrite = Future.value();
+  Future<void>? _saving;
+  bool _unsaved = false;
 
   /// Set when the last save failed, so the UI can warn instead of losing data.
   Object? saveError;
 
+  /// Some of the saved plans were damaged. What could be read was brought back,
+  /// and the damaged file was kept.
+  bool recovered = false;
+
   File get _file => File('${root.path}/bucket.json');
+
+  /// A copy from the last time the app opened well.
+  File get _backup => File('${root.path}/bucket.backup.json');
   Directory get _media => Directory('${root.path}/media');
 
   List<Orb> get inBucket => [
@@ -268,22 +277,57 @@ class BucketStore extends ChangeNotifier {
   static String newId() =>
       '${DateTime.now().microsecondsSinceEpoch}${Random().nextInt(900) + 100}';
 
+  /// Throws only when the phone's storage itself cannot be used.
   Future<void> load() async {
     await _media.create(recursive: true);
-    if (!await _file.exists()) return;
-    try {
-      final data = jsonDecode(await _file.readAsString()) as List;
-      final loaded = [
-        for (final o in data) Orb.fromJson(o as Map<String, dynamic>),
-      ];
-      _orbs
-        ..clear()
-        ..addAll(loaded);
-    } catch (_) {
-      // Keep the unreadable file: never overwrite someone's plans.
-      await _file.rename('${_file.path}.${newId()}.broken');
+    final exists = await _file.exists();
+    var found = await _read(_file);
+    final healthy = found != null && found.lost == 0;
+    // Never overwrite someone's plans, even when they cannot be read.
+    final kept = '${_file.path}.${newId()}.broken';
+    if (found == null) {
+      if (exists) await _file.rename(kept);
+      found = await _read(_backup);
+      recovered = exists || found != null;
+    } else if (!healthy) {
+      await _file.copy(kept);
+      recovered = true;
+    }
+    _orbs
+      ..clear()
+      ..addAll(found?.orbs ?? const []);
+    if (recovered) _changed();
+    if (healthy) {
+      try {
+        await _replace(_backup, await _file.readAsString());
+      } on FileSystemException catch (e) {
+        debugPrint('No backup this time: $e');
+      }
     }
     notifyListeners();
+  }
+
+  /// Every orb that can be read, and how many could not. Null when the file is
+  /// missing or makes no sense at all.
+  static Future<({List<Orb> orbs, int lost})?> _read(File file) async {
+    if (!await file.exists()) return null;
+    final bytes = await file.readAsBytes();
+    final List<dynamic> data;
+    try {
+      data = jsonDecode(utf8.decode(bytes)) as List;
+    } catch (e) {
+      debugPrint('${file.path} cannot be read: $e');
+      return null;
+    }
+    final orbs = <Orb>[];
+    for (final entry in data) {
+      try {
+        orbs.add(Orb.fromJson(entry as Map<String, dynamic>));
+      } catch (e) {
+        debugPrint('One entry cannot be read: $e');
+      }
+    }
+    return (orbs: orbs, lost: data.length - orbs.length);
   }
 
   Orb? byId(String id) {
@@ -315,7 +359,9 @@ class BucketStore extends ChangeNotifier {
   Future<void> delete(Orb orb) async {
     _orbs.removeWhere((o) => o.id == orb.id);
     _changed();
-    await _lastWrite;
+    await flushed();
+    // Its files go only once the list without it is safely kept.
+    if (saveError != null) return;
     for (final a in orb.attachments) {
       await deleteMedia(a);
     }
@@ -347,27 +393,44 @@ class BucketStore extends ChangeNotifier {
   }
 
   void _changed() {
-    final json = jsonEncode([for (final o in _orbs) o.toJson()]);
-    _lastWrite = _lastWrite.then((_) async {
+    _unsaved = true;
+    _saving ??= _save();
+    notifyListeners();
+  }
+
+  /// Tries once more when the last save failed.
+  void saveAgain() {
+    if (saveError != null) _changed();
+  }
+
+  /// Writes the newest state. Changes made during a write are gathered into
+  /// the next one, so fast typing never builds a queue.
+  Future<void> _save() async {
+    // Several changes in one go become one write.
+    await null;
+    while (_unsaved) {
+      _unsaved = false;
       try {
-        await write(json);
+        await write(jsonEncode([for (final o in _orbs) o.toJson()]));
         saveError = null;
       } catch (e) {
         saveError = e;
         notifyListeners();
       }
-    });
-    notifyListeners();
+    }
+    _saving = null;
   }
 
   @protected
-  Future<void> write(String json) async {
-    // Write then rename, so a crash cannot leave a half-written file.
-    final tmp = File('${_file.path}.tmp');
-    await tmp.writeAsString(json, flush: true);
-    await tmp.rename(_file.path);
+  Future<void> write(String json) => _replace(_file, json);
+
+  /// Write then rename, so a crash cannot leave a half-written file.
+  static Future<void> _replace(File file, String text) async {
+    final tmp = File('${file.path}.tmp');
+    await tmp.writeAsString(text, flush: true);
+    await tmp.rename(file.path);
   }
 
   /// Completes once everything so far is on disk.
-  Future<void> flushed() => _lastWrite;
+  Future<void> flushed() async => _saving;
 }

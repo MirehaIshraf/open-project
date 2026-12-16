@@ -380,7 +380,13 @@ class _OrbSheetState extends State<OrbSheet> {
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
       child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+        padding: EdgeInsets.fromLTRB(
+          20,
+          0,
+          20,
+          // Clear of the phone's own buttons.
+          20 + MediaQuery.paddingOf(context).bottom,
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -459,9 +465,11 @@ class _OrbSheetState extends State<OrbSheet> {
                 ),
               )
             else
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
                 children: [
+                  // Stretches the row to the full width.
+                  const SizedBox(width: double.infinity),
                   TextButton.icon(
                     icon: const Icon(Icons.delete_outline_rounded),
                     label: const Text('Delete'),
@@ -523,8 +531,12 @@ class _OrbSheetState extends State<OrbSheet> {
   /// Swipe to change the poster. It is on the ball before you look up.
   Widget _header() {
     final looks = _looks;
+    final room =
+        MediaQuery.sizeOf(context).height -
+        MediaQuery.viewInsetsOf(context).bottom;
     return SizedBox(
-      height: 170,
+      // Makes way for the words when a keyboard is open on a small phone.
+      height: (room * 0.28).clamp(96.0, 170.0),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(18),
         child: Stack(
@@ -624,11 +636,17 @@ class KindPills extends StatelessWidget {
                     child: SizedBox(
                       height: 44,
                       child: Center(
-                        child: Text(
-                          k.label,
-                          style: TextStyle(
-                            fontWeight: FontWeight.w600,
-                            color: selected == k ? ink : k.color,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              k.label,
+                              style: TextStyle(
+                                fontWeight: FontWeight.w600,
+                                color: selected == k ? ink : k.color,
+                              ),
+                            ),
                           ),
                         ),
                       ),
@@ -712,7 +730,16 @@ class _AddButton extends StatelessWidget {
                 child: Icon(icon),
               ),
               const SizedBox(height: 6),
-              Text(label, style: Theme.of(context).textTheme.labelMedium),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 3),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    style: Theme.of(context).textTheme.labelMedium,
+                  ),
+                ),
+              ),
             ],
           ),
         ),

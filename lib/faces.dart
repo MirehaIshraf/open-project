@@ -7,43 +7,107 @@ import 'posters.dart';
 
 enum Mood { calm, held, asleep, wild }
 
-/// Every orb has its own face, worked out from its id. [r] is the ball's
-/// radius, [gaze] where it looks (length up to 1).
-void paintFace(
+/// Every orb has its own face, worked out from its id.
+class _Features {
+  _Features(String id, double r) : this._(stableHash('face $id'), r);
+  _Features._(int h, double r)
+    : eyes = h % 6,
+      mouth = h ~/ 6 % 6,
+      extra = h ~/ 36 % 6,
+      apart = r * (0.25 + 0.09 * (h ~/ 216 % 5) / 4),
+      big = r * (0.14 + 0.05 * (h ~/ 1080 % 5) / 4);
+
+  final int eyes;
+  final int mouth;
+  final int extra;
+
+  /// Distance of each eye from the middle, and how big the eyes are.
+  final double apart;
+  final double big;
+}
+
+// Light under dark, so a face reads on any poster.
+void _stroke(Canvas canvas, double r, Path path, [double width = 0.065]) {
+  final line = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round;
+  canvas.drawPath(
+    path,
+    line
+      ..strokeWidth = r * (width + 0.075)
+      ..color = paper.withValues(alpha: 0.9),
+  );
+  canvas.drawPath(
+    path,
+    line
+      ..strokeWidth = r * width
+      ..color = ink,
+  );
+}
+
+Path _arc(Offset p, double width, double height, double from, double sweep) =>
+    Path()..addArc(
+      Rect.fromCenter(center: p, width: width, height: height),
+      from,
+      sweep,
+    );
+
+/// The part of a face that looks around, drawn over [paintFace]. [r] is the
+/// ball's radius, [gaze] where it looks (length up to 1).
+void paintGaze(
   Canvas canvas,
   double r, {
   required String id,
   required Mood mood,
   required bool blink,
   required Offset gaze,
+}) {
+  if (mood == Mood.held || mood == Mood.asleep) return;
+  final f = _Features(id, r);
+  final dark = Paint()..color = ink;
+  for (final side in const [-1.0, 1.0]) {
+    final eye = Offset(side * f.apart, 0);
+    final e = f.big * (f.eyes == 4 && side > 0 ? 1.45 : 1);
+    if (mood == Mood.wild) {
+      canvas.drawCircle(eye + gaze * (e * 0.4), e * 0.5, dark);
+    } else if (!blink && f.eyes != 1 && !(f.eyes == 5 && side < 0)) {
+      canvas.drawCircle(eye + gaze * (e * 0.42), e * 0.64, dark);
+      if (f.eyes == 2) {
+        // Half-closed and unbothered.
+        canvas.drawPath(_arc(eye, e * 2.64, e * 2.64, pi, pi)..close(), dark);
+      }
+    }
+  }
+  if (f.extra == 2) _glasses(canvas, r, f);
+}
+
+void _glasses(Canvas canvas, double r, _Features f) {
+  final lens = f.big * 1.75;
+  _stroke(
+    canvas,
+    r,
+    Path()
+      ..addOval(Rect.fromCircle(center: Offset(-f.apart, 0), radius: lens))
+      ..addOval(Rect.fromCircle(center: Offset(f.apart, 0), radius: lens)),
+    0.04,
+  );
+}
+
+/// Everything in a face that holds still.
+void paintFace(
+  Canvas canvas,
+  double r, {
+  required String id,
+  required Mood mood,
+  required bool blink,
   bool blush = false,
 }) {
-  final h = stableHash('face $id');
-  final eyes = h % 6;
-  final mouth = h ~/ 6 % 6;
-  final extra = h ~/ 36 % 6;
-  final apart = r * (0.25 + 0.09 * (h ~/ 216 % 5) / 4);
-  final big = r * (0.14 + 0.05 * (h ~/ 1080 % 5) / 4);
+  final f = _Features(id, r);
+  final _Features(:eyes, :mouth, :extra, :apart, :big) = f;
 
-  // Light under dark, so a face reads on any poster.
-  void stroke(Path path, [double width = 0.065]) {
-    final line = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-    canvas.drawPath(
-      path,
-      line
-        ..strokeWidth = r * (width + 0.075)
-        ..color = paper.withValues(alpha: 0.9),
-    );
-    canvas.drawPath(
-      path,
-      line
-        ..strokeWidth = r * width
-        ..color = ink,
-    );
-  }
+  void stroke(Path path, [double width = 0.065]) =>
+      _stroke(canvas, r, path, width);
 
   void dot(Offset p, double radius, Color color) =>
       canvas.drawCircle(p, radius, Paint()..color = color);
@@ -53,13 +117,7 @@ void paintFace(
         Rect.fromCenter(center: p, width: width, height: height),
         Paint()..color = color,
       );
-
-  Path arc(Offset p, double width, double height, double from, double sweep) =>
-      Path()..addArc(
-        Rect.fromCenter(center: p, width: width, height: height),
-        from,
-        sweep,
-      );
+  const arc = _arc;
 
   if (blush || extra == 0 || extra == 3) {
     for (final side in const [-1.0, 1.0]) {
@@ -84,7 +142,6 @@ void paintFace(
     } else if (mood == Mood.wild) {
       dot(eye, e * 1.45, ink);
       dot(eye, e * 1.25, Colors.white);
-      dot(eye + gaze * (e * 0.4), e * 0.5, ink);
     } else if (blink || winks) {
       stroke(arc(eye, e * 1.8, e * 0.9, winks ? pi : 0, pi));
     } else if (eyes == 1) {
@@ -95,14 +152,6 @@ void paintFace(
     } else {
       dot(eye, e * 1.32, ink);
       dot(eye, e * 1.12, Colors.white);
-      dot(eye + gaze * (e * 0.42), e * 0.64, ink);
-      if (eyes == 2) {
-        // Half-closed and unbothered.
-        canvas.drawPath(
-          arc(eye, e * 2.64, e * 2.64, pi, pi)..close(),
-          Paint()..color = ink,
-        );
-      }
       if (eyes == 3) {
         for (final k in const [0.0, 0.5, 1.0]) {
           final a = -pi / 2 + side * k;
@@ -180,15 +229,9 @@ void paintFace(
         0.05,
       );
     }
-  } else if (extra == 2) {
-    // Glasses.
-    final lens = big * 1.75;
-    stroke(
-      Path()
-        ..addOval(Rect.fromCircle(center: Offset(-apart, 0), radius: lens))
-        ..addOval(Rect.fromCircle(center: Offset(apart, 0), radius: lens)),
-      0.04,
-    );
+  } else if (extra == 2 && (mood == Mood.held || mood == Mood.asleep)) {
+    // With open eyes the glasses go over the pupils, in paintGaze.
+    _glasses(canvas, r, f);
   } else if (extra == 4) {
     // Freckles.
     for (final side in const [-1.0, 1.0]) {

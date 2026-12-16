@@ -96,6 +96,10 @@ class Notifier {
   bool _dirty = false;
   Timer? _settle;
 
+  /// What the phone already knows, by id, so only differences are sent. The
+  /// time is when a one-time alert is over.
+  Map<int, (String, DateTime?)>? _placed;
+
   /// The flashcard a tapped notification asks for.
   final tapped = ValueNotifier<({String orbId, String? quote})?>(null);
 
@@ -107,13 +111,6 @@ class Notifier {
   Future<void> start() async {
     try {
       tz_data.initializeTimeZones();
-      try {
-        final zone = await FlutterTimezone.getLocalTimezone();
-        tz.setLocalLocation(tz.getLocation(zone.identifier));
-      } catch (e) {
-        // Unknown zone name: times stay right, only clock changes could drift.
-        debugPrint('Time zone not found: $e');
-      }
       await _plugin.initialize(
         settings: const InitializationSettings(
           android: AndroidInitializationSettings('ic_stat_bucket'),
@@ -126,21 +123,35 @@ class Notifier {
       }
       _ready = true;
       // Typing changes the store on every letter; wait for a pause.
-      store.addListener(() {
-        _settle?.cancel();
-        _settle = Timer(const Duration(milliseconds: 500), sync);
-      });
-      await sync();
+      store.addListener(() => _syncIn(const Duration(milliseconds: 500)));
+      // The opening moments belong to the bucket.
+      _syncIn(const Duration(seconds: 2));
     } catch (e) {
       // The bucket must still open when notifications are unavailable.
       debugPrint('Notifications unavailable: $e');
     }
   }
 
+  void _syncIn(Duration pause) {
+    _settle?.cancel();
+    _settle = Timer(pause, sync);
+  }
+
   void _onTap(String? payload) {
     if (payload == null) return;
     final j = jsonDecode(payload) as Map<String, dynamic>;
     tapped.value = (orbId: j['id'] as String, quote: j['quote'] as String?);
+  }
+
+  /// Follows the phone when it travels.
+  Future<void> _findZone() async {
+    try {
+      final zone = await FlutterTimezone.getLocalTimezone();
+      tz.setLocalLocation(tz.getLocation(zone.identifier));
+    } catch (e) {
+      // Unknown zone name: times stay right, only clock changes could drift.
+      debugPrint('Time zone not found: $e');
+    }
   }
 
   /// Asks for what [orb] needs. Returns a warning when something is missing.
@@ -165,7 +176,11 @@ class Notifier {
     return null;
   }
 
-  /// Rebuilds the schedule. Calls during a run are folded into one more run.
+  /// Android refuses more than 500 alarms from one app.
+  static const _most = 400;
+
+  /// Brings the phone's schedule up to date. Calls during a run are folded into
+  /// one more run.
   Future<void> sync() async {
     if (!_ready) return;
     _dirty = true;
@@ -174,18 +189,51 @@ class Notifier {
     try {
       while (_dirty) {
         _dirty = false;
-        await _plugin.cancelAllPendingNotifications();
+        await _findZone();
         final exact = await _android?.canScheduleExactNotifications() ?? false;
-        final alerts = planAlerts(store.inBucket, DateTime.now());
-        for (final a in alerts) {
+        final now = DateTime.now();
+        final alerts = planAlerts(store.inBucket, now)
+          ..sort((a, b) => a.when.compareTo(b.when));
+        final wanted = {for (final a in alerts.take(_most)) _idOf(a): a};
+
+        // The first time everything is sent again, since a forced stop makes
+        // the phone forget. Nothing is taken away before that.
+        final placed = _placed ??= await _waiting();
+        for (final MapEntry(key: id, value: (_, over)) in [...placed.entries]) {
+          if (wanted.containsKey(id)) continue;
+          // One that has rung may still be on the screen: leave it there.
+          if (over == null || over.isAfter(now)) await _plugin.cancel(id: id);
+          placed.remove(id);
+        }
+        for (final MapEntry(key: id, value: a) in wanted.entries) {
           if (_dirty) break;
-          await _schedule(a, exact);
+          final what =
+              '$exact ${tz.local.name} ${a.when} ${a.repeat.name} '
+              '${a.isAlarm} ${posterOf(a.orb).name} ${a.orb.title}\n${a.quote}';
+          if (placed[id]?.$1 == what) continue;
+          try {
+            await _schedule(a, exact);
+            placed[id] = (what, a.repeat == Repeat.never ? a.when : null);
+          } catch (e) {
+            // One that fails must not hold back the others.
+            debugPrint('Could not schedule ${a.orb.title}: $e');
+          }
         }
       }
     } catch (e) {
       debugPrint('Could not schedule: $e');
     } finally {
       _running = false;
+    }
+  }
+
+  Future<Map<int, (String, DateTime?)>> _waiting() async {
+    try {
+      final waiting = await _plugin.pendingNotificationRequests();
+      return {for (final p in waiting) p.id: ('', null)};
+    } catch (e) {
+      debugPrint('The old schedule cannot be read: $e');
+      return {};
     }
   }
 

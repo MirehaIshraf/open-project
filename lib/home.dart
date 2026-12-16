@@ -39,6 +39,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   DateTime _lastJolt = DateTime(0);
   int _jolts = 0;
   bool _choosing = false;
+  bool _warned = false;
 
   BucketStore get _store => widget.store;
 
@@ -48,7 +49,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _store.addListener(_warnIfNotSaved);
     widget.notifier?.tapped.addListener(_onNotification);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _onNotification());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _tellIfRecovered();
+      _onNotification();
+    });
     _listen();
   }
 
@@ -67,14 +71,36 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       _listen();
       _world.ambience.refresh();
+      _store.saveAgain();
+      // New days, another time zone or a new permission.
+      unawaited(widget.notifier?.sync());
     } else if (state == AppLifecycleState.paused) {
       _tilt?.cancel();
       _tilt = null;
     }
   }
 
+  void _tellIfRecovered() {
+    if (!_store.recovered || !mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        duration: Duration(seconds: 8),
+        content: Text(
+          'Some saved plans were damaged. Everything readable is back, '
+          'and the damaged file was kept.',
+        ),
+      ),
+    );
+  }
+
   void _warnIfNotSaved() {
-    if (_store.saveError == null || !mounted) return;
+    if (_store.saveError == null) {
+      _warned = false;
+      return;
+    }
+    // Once is enough, not on every letter.
+    if (_warned || !mounted) return;
+    _warned = true;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         content: Text('Could not save. Check the free space on your phone.'),
@@ -265,6 +291,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
     return Scaffold(
+      // A keyboard covers the bucket; it must not squeeze it.
+      resizeToAvoidBottomInset: false,
       body: Stack(
         children: [
           Positioned.fill(
@@ -276,6 +304,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ),
           ),
           SafeArea(
+            maintainBottomViewPadding: true,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(24, 12, 24, 20),
               child: ListenableBuilder(
@@ -289,8 +318,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          IgnorePointer(
-                            child: Text('Bucket', style: text.headlineMedium),
+                          Flexible(
+                            child: IgnorePointer(
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  'Bucket',
+                                  style: text.headlineMedium,
+                                ),
+                              ),
+                            ),
                           ),
                           IconButton(
                             tooltip: 'See everything as a list',
@@ -307,30 +344,46 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           ),
                         ],
                       ),
-                      IgnorePointer(
-                        child: Text(
-                          '$waiting inside  ·  '
-                          '$stars ${stars == 1 ? 'star' : 'stars'}',
-                          style: text.bodyMedium?.copyWith(
-                            color: Colors.white70,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      IgnorePointer(child: _SkyWords(_world.ambience)),
-                      const Spacer(),
-                      IgnorePointer(
-                        child: Center(
-                          child: Text(
-                            waiting == 0
-                                ? 'Drop in your first thought'
-                                : 'Tap to open  ·  Hold to finish',
-                            style: text.bodySmall?.copyWith(
-                              color: Colors.white70,
+                      Expanded(
+                        child: IgnorePointer(
+                          // Only so that long words are cut, never an error.
+                          child: SingleChildScrollView(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '$waiting inside  ·  '
+                                  '$stars ${stars == 1 ? 'star' : 'stars'}',
+                                  style: text.bodyMedium?.copyWith(
+                                    color: Colors.white70,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                _SkyWords(_world.ambience),
+                              ],
                             ),
                           ),
                         ),
                       ),
+                      // On a very short screen the bucket needs this place.
+                      if (MediaQuery.sizeOf(context).height -
+                              MediaQuery.viewPaddingOf(context).bottom >
+                          620)
+                        IgnorePointer(
+                          child: Center(
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                waiting == 0
+                                    ? 'Drop in your first thought'
+                                    : 'Tap to open  ·  Hold to finish',
+                                style: text.bodySmall?.copyWith(
+                                  color: Colors.white70,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
                       const SizedBox(height: 14),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceEvenly,

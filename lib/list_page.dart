@@ -21,6 +21,7 @@ class _ListPageState extends State<ListPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      resizeToAvoidBottomInset: false,
       appBar: AppBar(title: const Text('Everything')),
       body: Column(
         children: [
@@ -57,7 +58,12 @@ class _ListPageState extends State<ListPage> {
                   );
                 }
                 return ListView.builder(
-                  padding: const EdgeInsets.all(16),
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    16,
+                    16,
+                    16 + MediaQuery.paddingOf(context).bottom,
+                  ),
                   itemCount: orbs.length,
                   itemBuilder: (context, i) {
                     final o = orbs[i];
@@ -76,7 +82,11 @@ class _ListPageState extends State<ListPage> {
                           borderRadius: BorderRadius.circular(10),
                           child: SizedBox.square(
                             dimension: 46,
-                            child: OrbArt(store: widget.store, orb: o),
+                            child: OrbArt(
+                              store: widget.store,
+                              orb: o,
+                              small: true,
+                            ),
                           ),
                         ),
                         title: Text(

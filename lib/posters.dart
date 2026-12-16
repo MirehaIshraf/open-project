@@ -26,18 +26,32 @@ PosterArt posterOf(Orb o) =>
 
 /// What an orb looks like: its poster, or its own photo or sketch.
 class OrbArt extends StatelessWidget {
-  const OrbArt({super.key, required this.store, required this.orb});
+  const OrbArt({
+    super.key,
+    required this.store,
+    required this.orb,
+    this.small = false,
+  });
   final BucketStore store;
   final Orb orb;
+
+  /// For thumbnails: ready-made prints instead of large pictures.
+  final bool small;
 
   @override
   Widget build(BuildContext context) {
     final photo = orb.poster == null ? orb.photo : null;
-    if (photo == null) return PosterView(posterOf(orb));
+    if (photo == null) {
+      final art = posterOf(orb);
+      final print = small ? PosterPrints.of(art) : null;
+      return print == null
+          ? PosterView(art)
+          : RawImage(image: print, fit: BoxFit.cover);
+    }
     return Image.file(
       File(store.pathOf(photo)),
       fit: BoxFit.cover,
-      cacheWidth: 900,
+      cacheWidth: small ? 200 : 900,
       errorBuilder: (_, _, _) => PosterView(posterOf(orb)),
     );
   }

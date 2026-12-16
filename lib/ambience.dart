@@ -192,6 +192,10 @@ class Ambience {
   final DateTime Function() clock;
   final Random _random;
 
+  /// How much this phone can draw smoothly: 2 is everything, 1 leaves out
+  /// the finest touches, 0 also paints the background less often.
+  int detail = 2;
+
   /// Hours the sky has been slid away from now.
   double away = 0;
   bool _sliding = false;
@@ -228,6 +232,7 @@ class Ambience {
 
   /// Distance fallen by rain, snow and leaves. They follow real gravity.
   Offset fall = Offset.zero;
+  double _sinceLook = 0;
 
   double flash = 0;
   int boltSeed = 0;
@@ -337,7 +342,12 @@ class Ambience {
       if (_rest < 0) away *= exp(-dt * 2.5);
       if (away.abs() < 0.01) away = 0;
     }
-    _look();
+    // The clock is slow; a few looks a second are plenty.
+    _sinceLook += dt;
+    if (_sinceLook > 0.2 || _sliding || away != 0) {
+      _sinceLook = 0;
+      _look();
+    }
 
     _time += dt;
     _spell -= dt;

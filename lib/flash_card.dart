@@ -148,6 +148,33 @@ class _FlashCardState extends State<FlashCard> {
     );
   }
 
+  /// The largest size up to [size] at which every word is in view.
+  static double _fitting(
+    String words,
+    TextStyle style,
+    double size,
+    Size box,
+    TextScaler scaler,
+  ) {
+    final painter = TextPainter(
+      textAlign: TextAlign.center,
+      textDirection: TextDirection.ltr,
+      textScaler: scaler,
+    );
+    var fits = size;
+    for (; fits > 9; fits -= 1.5) {
+      painter
+        ..text = TextSpan(
+          text: words,
+          style: style.copyWith(fontSize: fits),
+        )
+        ..layout(maxWidth: max(0, box.width));
+      if (painter.height <= box.height) break;
+    }
+    painter.dispose();
+    return fits;
+  }
+
   Widget _front(BuildContext context) {
     final text = Theme.of(context).textTheme;
     final orb = widget.data.orb;
@@ -157,6 +184,7 @@ class _FlashCardState extends State<FlashCard> {
       < 100 => 22.0,
       _ => 18.0,
     };
+    final style = text.headlineSmall!.copyWith(color: ink, height: 1.25);
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 14, 14, 16),
       child: Column(
@@ -174,28 +202,37 @@ class _FlashCardState extends State<FlashCard> {
           ),
           Expanded(
             flex: 38,
-            child: Center(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 8,
-                ),
-                child: Text(
-                  words,
-                  textAlign: TextAlign.center,
-                  style: text.headlineSmall?.copyWith(
-                    color: ink,
-                    fontSize: size,
-                    height: 1.25,
+            child: LayoutBuilder(
+              builder: (context, box) => Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  child: Text(
+                    words,
+                    textAlign: TextAlign.center,
+                    style: style.copyWith(
+                      fontSize: _fitting(
+                        words,
+                        style,
+                        size,
+                        Size(box.maxWidth - 20, box.maxHeight - 16),
+                        MediaQuery.textScalerOf(context),
+                      ),
+                    ),
                   ),
                 ),
               ),
             ),
           ),
-          Text(
-            'Tap to turn  ·  Swipe for more',
-            style: text.labelMedium?.copyWith(
-              color: ink.withValues(alpha: 0.7),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              'Tap to turn  ·  Swipe for more',
+              style: text.labelMedium?.copyWith(
+                color: ink.withValues(alpha: 0.7),
+              ),
             ),
           ),
         ],

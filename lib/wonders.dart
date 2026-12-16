@@ -1,9 +1,10 @@
 import 'dart:math';
-import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
 import 'ambience.dart';
+import 'glow.dart';
+import 'mesh.dart';
 import 'posters.dart';
 import 'scenery.dart';
 
@@ -135,6 +136,8 @@ void paintCyclone(Canvas canvas, Size size, Ambience a, double time) {
   draw(near: true);
 }
 
+final _rings = Mesh();
+
 void _funnel(Canvas canvas, Size size, Ambience a, double time) {
   final x = _eye(size, time);
   final ground = Scenery.ridge(size, x) + 4;
@@ -155,22 +158,25 @@ void _funnel(Canvas canvas, Size size, Ambience a, double time) {
       width: wide * 2,
       height: wide * 0.42 + 4,
     );
-    canvas.drawOval(
-      ring,
-      Paint()..color = color.withValues(alpha: 0.13 * a.blow),
-    );
-    canvas.drawArc(
-      ring,
-      time * (7 - 3 * f) + i * 0.9,
-      pi * 1.25,
-      false,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeCap = StrokeCap.round
-        ..strokeWidth = 1.4 + f * 1.6
-        ..color = color.withValues(alpha: 0.62 * a.blow),
-    );
+    _rings
+      ..oval(
+        ring.center.dx,
+        ring.center.dy,
+        ring.width,
+        ring.height,
+        0,
+        color.withValues(alpha: 0.13 * a.blow),
+        corners: 28,
+      )
+      ..arc(
+        ring,
+        time * (7 - 3 * f) + i * 0.9,
+        pi * 1.25,
+        1.4 + f * 1.6,
+        color.withValues(alpha: 0.62 * a.blow),
+      );
   }
+  _rings.draw(canvas);
 }
 
 /// The one who watches from the hill does not get to only watch.
@@ -281,15 +287,7 @@ class _Stage {
       c.drawPath(Path()..addPolygon(points, true), _fill(color));
 
   void _glow(double x, double y, double r, Color color, double alpha) =>
-      c.drawCircle(
-        Offset(x, y),
-        r,
-        Paint()
-          ..shader = ui.Gradient.radial(Offset(x, y), r, [
-            color.withValues(alpha: alpha),
-            color.withValues(alpha: 0),
-          ]),
-      );
+      Glow.paint(c, Offset(x, y), r, color, alpha);
 
   void _wheel(double x, double r) {
     final at = Offset(x, -r);
