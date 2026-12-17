@@ -1,14 +1,15 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:math';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:record/record.dart';
 
 import 'alarm_sheet.dart';
 import 'attachments.dart';
+import 'laptop.dart';
 import 'model.dart';
 import 'posters.dart';
 import 'quote_page.dart';
@@ -110,12 +111,13 @@ class _OrbSheetState extends State<OrbSheet> {
   Future<void> _cleanUp() async {
     final recording = _recording;
     if (recording != null) {
+      var kept = true;
       try {
-        await _recorder?.stop();
+        await _store.vault.adopt(await _recorder?.stop(), recording.place);
       } catch (_) {
-        // Nothing left to stop.
+        kept = false;
       }
-      final orb = _isNew ? null : _store.byId(widget.orb!.id);
+      final orb = _isNew || !kept ? null : _store.byId(widget.orb!.id);
       if (orb == null) {
         await _store.deleteMedia(recording);
       } else {
@@ -224,11 +226,15 @@ class _OrbSheetState extends State<OrbSheet> {
             }
             continue;
           }
-          final slot = _store.newMediaPath(type);
-          final a = Attachment(kind: kind, name: f.name, file: slot.file);
+          final a = Attachment(
+            kind: kind,
+            name: f.name,
+            file: BucketStore.newFile(type),
+          );
           try {
-            await f.readAsByteStream().cast<List<int>>().pipe(
-              File(slot.path).openWrite(),
+            await _store.vault.writeStream(
+              a.place,
+              f.readAsByteStream().cast<List<int>>(),
             );
           } catch (_) {
             await _store.deleteMedia(a);
@@ -266,14 +272,19 @@ class _OrbSheetState extends State<OrbSheet> {
       }
       return;
     }
+    // Some browsers cannot record what phones do.
+    final usual =
+        !kIsWeb || await recorder.isEncoderSupported(AudioEncoder.aacLc);
     if (!mounted) return;
-    final slot = _store.newMediaPath('m4a');
     final now = TimeOfDay.now().format(context);
-    await recorder.start(const RecordConfig(), path: slot.path);
     final a = Attachment(
       kind: AttachmentKind.audio,
       name: 'Voice note, $now',
-      file: slot.file,
+      file: BucketStore.newFile(usual ? 'm4a' : 'webm'),
+    );
+    await recorder.start(
+      RecordConfig(encoder: usual ? AudioEncoder.aacLc : AudioEncoder.opus),
+      path: _store.vault.pathOf(a.place) ?? '',
     );
     if (!mounted) {
       // The sheet closed while the microphone was starting.
@@ -292,9 +303,9 @@ class _OrbSheetState extends State<OrbSheet> {
 
   Future<void> _stopRecording() async {
     _clock?.cancel();
-    await _recorder!.stop();
-    if (!mounted) return;
     final done = _recording!;
+    await _store.vault.adopt(await _recorder!.stop(), done.place);
+    if (!mounted) return;
     _recording = null;
     _attach(done);
   }
@@ -394,7 +405,12 @@ class _OrbSheetState extends State<OrbSheet> {
             _header(),
             TextField(
               controller: _title,
+              // Back from choosing a file, the next letter must not wipe it.
+              selectAllOnFocus: false,
               onChanged: (_) => _keep(),
+              // No keyboard slides up on a laptop: just type, then Enter.
+              autofocus: onLaptop && _isNew,
+              onSubmitted: onLaptop && _isNew ? (_) => _dropIn() : null,
               style: text.headlineSmall,
               textCapitalization: TextCapitalization.sentences,
               decoration: const InputDecoration(
@@ -404,6 +420,7 @@ class _OrbSheetState extends State<OrbSheet> {
             ),
             TextField(
               controller: _note,
+              selectAllOnFocus: false,
               onChanged: (_) => _keep(),
               minLines: 1,
               maxLines: 6,
@@ -436,7 +453,7 @@ class _OrbSheetState extends State<OrbSheet> {
               AttachmentTile(
                 key: ValueKey(a.file),
                 attachment: a,
-                path: _store.pathOf(a),
+                store: _store,
                 onRemove: () => _detach(a),
               ),
             const SizedBox(height: 4),
@@ -542,30 +559,34 @@ class _OrbSheetState extends State<OrbSheet> {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            PageView.builder(
-              controller: _pager,
-              itemCount: looks.length,
-              onPageChanged: (i) {
-                if (looks[i] == _poster) return;
-                HapticFeedback.selectionClick();
-                _change(() => _poster = looks[i]);
-              },
-              itemBuilder: (_, i) {
-                final art = looks[i];
-                return Semantics(
-                  label: art == null ? 'Your picture' : '${art.label} poster',
-                  image: true,
-                  child: art == null
-                      ? Image.file(
-                          File(_store.pathOf(_photo!)),
-                          fit: BoxFit.cover,
-                          cacheWidth: 1000,
-                          errorBuilder: (_, _, _) =>
-                              const Icon(Icons.broken_image_rounded),
-                        )
-                      : PosterView(art),
-                );
-              },
+            MouseDrag(
+              child: PageView.builder(
+                controller: _pager,
+                itemCount: looks.length,
+                onPageChanged: (i) {
+                  if (looks[i] == _poster) return;
+                  HapticFeedback.selectionClick();
+                  _change(() => _poster = looks[i]);
+                },
+                itemBuilder: (_, i) {
+                  final art = looks[i];
+                  return Semantics(
+                    label: art == null ? 'Your picture' : '${art.label} poster',
+                    image: true,
+                    child: art == null
+                        ? Image(
+                            image: ResizeImage(
+                              _store.picture(_photo!),
+                              width: 1000,
+                            ),
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) =>
+                                const Icon(Icons.broken_image_rounded),
+                          )
+                        : PosterView(art),
+                  );
+                },
+              ),
             ),
             Positioned(
               right: 8,
@@ -589,11 +610,17 @@ class _OrbSheetState extends State<OrbSheet> {
                 },
               ),
             ),
-            const Positioned(
-              left: 12,
-              bottom: 12,
-              child: IgnorePointer(
-                child: CircleAvatar(
+            Positioned(
+              left: 4,
+              bottom: 4,
+              child: IconButton(
+                tooltip: 'Next poster',
+                onPressed: () => _pager.animateToPage(
+                  (_looks.indexOf(_poster) + 1) % _looks.length,
+                  duration: const Duration(milliseconds: 300),
+                  curve: Curves.easeOutCubic,
+                ),
+                icon: const CircleAvatar(
                   radius: 16,
                   backgroundColor: Color(0x99181A33),
                   foregroundColor: Colors.white,

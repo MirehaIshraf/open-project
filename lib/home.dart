@@ -8,6 +8,7 @@ import 'package:sensors_plus/sensors_plus.dart';
 import 'ambience.dart';
 import 'bucket_view.dart';
 import 'flash_card.dart';
+import 'laptop.dart';
 import 'list_page.dart';
 import 'model.dart';
 import 'notifier.dart';
@@ -41,6 +42,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _choosing = false;
   bool _warned = false;
 
+  /// Now and then the hint is a small provocation.
+  late final _dares = _random.nextBool();
+  static const _dare = 'Throw one out, if you dare';
+  final _keys = FocusNode(debugLabel: 'Bucket');
+
   BucketStore get _store => widget.store;
 
   @override
@@ -53,11 +59,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _tellIfRecovered();
       _onNotification();
     });
+    // Until a motion sensor speaks, the mouse and the keys may tilt.
+    _world.pull = const Offset(0, 1);
     _listen();
   }
 
   @override
   void dispose() {
+    _keys.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _store.removeListener(_warnIfNotSaved);
     widget.notifier?.tapped.removeListener(_onNotification);
@@ -78,6 +87,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _tilt?.cancel();
       _tilt = null;
     }
+    if (state != AppLifecycleState.resumed) _straighten();
   }
 
   void _tellIfRecovered() {
@@ -103,7 +113,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _warned = true;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
-        content: Text('Could not save. Check the free space on your phone.'),
+        content: Text('Could not save. Check the free space on this device.'),
       ),
     );
   }
@@ -195,7 +205,62 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         );
   }
 
+  /// A key let go in another window is never heard here.
+  void _straighten() {
+    if (_world.pull != null) _world.pull = const Offset(0, 1);
+  }
+
+  static final _arrows = {
+    LogicalKeyboardKey.arrowLeft,
+    LogicalKeyboardKey.arrowRight,
+    LogicalKeyboardKey.arrowUp,
+    LogicalKeyboardKey.arrowDown,
+  };
+
+  KeyEventResult _onKey(FocusNode _, KeyEvent e) {
+    final keyboard = HardwareKeyboard.instance;
+    // Shortcuts of the browser or the system stay theirs.
+    if (keyboard.isControlPressed ||
+        keyboard.isMetaPressed ||
+        keyboard.isAltPressed) {
+      return KeyEventResult.ignored;
+    }
+    final key = e.logicalKey;
+    if (_arrows.contains(key) && _world.pull != null) {
+      final held = keyboard.logicalKeysPressed;
+      final side =
+          (held.contains(LogicalKeyboardKey.arrowRight) ? 1.0 : 0.0) -
+          (held.contains(LogicalKeyboardKey.arrowLeft) ? 1.0 : 0.0);
+      _world.pull = held.contains(LogicalKeyboardKey.arrowUp)
+          ? Offset(side * 0.5, -1)
+          : Offset(side * 0.8, side == 0 ? 1 : 0.6);
+      return KeyEventResult.handled;
+    }
+    final VoidCallback? action = switch (key) {
+      LogicalKeyboardKey.keyN => _add,
+      LogicalKeyboardKey.keyS => _sketch,
+      LogicalKeyboardKey.keyL => _showList,
+      // With a button in focus, the space bar presses that button.
+      LogicalKeyboardKey.space when _keys.hasPrimaryFocus => _choose,
+      _ => null,
+    };
+    if (action == null) return KeyEventResult.ignored;
+    if (e is KeyDownEvent) action();
+    return KeyEventResult.handled;
+  }
+
+  void _showList() => unawaited(
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => EscapeLeaves(
+          child: ListPage(store: _store, onOpen: _open),
+        ),
+      ),
+    ),
+  );
+
   void _onMotion(AccelerometerEvent e) {
+    _world.pull = null;
     final target = Offset(
       (-e.x / 9.8).clamp(-1.0, 1.0),
       // Upside down is real. Lying flat still pulls gently into the bucket.
@@ -290,134 +355,150 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
-    return Scaffold(
-      // A keyboard covers the bucket; it must not squeeze it.
-      resizeToAvoidBottomInset: false,
-      body: Stack(
-        children: [
-          Positioned.fill(
-            child: BucketView(
-              store: _store,
-              world: _world,
-              onOpen: _open,
-              onLaunch: _launch,
+    return Focus(
+      focusNode: _keys,
+      autofocus: true,
+      onKeyEvent: _onKey,
+      onFocusChange: (focused) {
+        if (!focused) _straighten();
+      },
+      child: Scaffold(
+        // A keyboard covers the bucket; it must not squeeze it.
+        resizeToAvoidBottomInset: false,
+        body: Stack(
+          children: [
+            Positioned.fill(
+              child: BucketView(
+                store: _store,
+                world: _world,
+                onOpen: _open,
+                onLaunch: _launch,
+              ),
             ),
-          ),
-          SafeArea(
-            maintainBottomViewPadding: true,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(24, 12, 24, 20),
-              child: ListenableBuilder(
-                listenable: _store,
-                builder: (context, _) {
-                  final waiting = _store.inBucket.length;
-                  final stars = _store.inSky.length;
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Flexible(
-                            child: IgnorePointer(
+            SafeArea(
+              maintainBottomViewPadding: true,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(24, 12, 24, 20),
+                child: ListenableBuilder(
+                  listenable: _store,
+                  builder: (context, _) {
+                    final waiting = _store.inBucket.length;
+                    final stars = _store.inSky.length;
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Flexible(
+                              child: IgnorePointer(
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    'Bucket',
+                                    style: text.headlineMedium,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'See everything as a list',
+                              color: paper,
+                              icon: const Icon(
+                                Icons.format_list_bulleted_rounded,
+                              ),
+                              onPressed: _showList,
+                            ),
+                          ],
+                        ),
+                        Expanded(
+                          child: IgnorePointer(
+                            // Only so that long words are cut, never an error.
+                            child: SingleChildScrollView(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '$waiting inside  ·  '
+                                    '$stars ${stars == 1 ? 'star' : 'stars'}',
+                                    style: text.bodyMedium?.copyWith(
+                                      color: Colors.white70,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  _SkyWords(_world.ambience),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        // On a very short screen the bucket needs this place.
+                        if (MediaQuery.sizeOf(context).height -
+                                MediaQuery.viewPaddingOf(context).bottom >
+                            620)
+                          IgnorePointer(
+                            child: Center(
                               child: FittedBox(
                                 fit: BoxFit.scaleDown,
                                 child: Text(
-                                  'Bucket',
-                                  style: text.headlineMedium,
-                                ),
-                              ),
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: 'See everything as a list',
-                            color: paper,
-                            icon: const Icon(
-                              Icons.format_list_bulleted_rounded,
-                            ),
-                            onPressed: () => Navigator.of(context).push(
-                              MaterialPageRoute<void>(
-                                builder: (_) =>
-                                    ListPage(store: _store, onOpen: _open),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      Expanded(
-                        child: IgnorePointer(
-                          // Only so that long words are cut, never an error.
-                          child: SingleChildScrollView(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  '$waiting inside  ·  '
-                                  '$stars ${stars == 1 ? 'star' : 'stars'}',
-                                  style: text.bodyMedium?.copyWith(
+                                  waiting == 0
+                                      ? 'Drop in your first thought'
+                                      : onLaptop
+                                      ? 'Click to open  ·  Hold to finish  ·  '
+                                            '${_dares ? _dare : 'Arrow keys tilt the bucket'}'
+                                      : 'Tap to open  ·  Hold to finish  ·  '
+                                            '$_dare',
+                                  style: text.bodySmall?.copyWith(
                                     color: Colors.white70,
                                   ),
                                 ),
-                                const SizedBox(height: 4),
-                                _SkyWords(_world.ambience),
+                              ),
+                            ),
+                          ),
+                        const SizedBox(height: 14),
+                        // On a wide window the buttons stay under the bucket.
+                        Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 460),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                              children: [
+                                _GlassButton(
+                                  tooltip: 'Pick one for me',
+                                  icon: Icons.casino_rounded,
+                                  onPressed: waiting == 0 ? null : _choose,
+                                ),
+                                SizedBox.square(
+                                  dimension: 72,
+                                  child: FloatingActionButton(
+                                    tooltip: 'Add to bucket',
+                                    shape: const CircleBorder(),
+                                    backgroundColor: paper,
+                                    foregroundColor: ink,
+                                    onPressed: _add,
+                                    child: const Icon(
+                                      Icons.add_rounded,
+                                      size: 36,
+                                    ),
+                                  ),
+                                ),
+                                _GlassButton(
+                                  tooltip: 'Sketch something',
+                                  icon: Icons.draw_rounded,
+                                  onPressed: _sketch,
+                                ),
                               ],
                             ),
                           ),
                         ),
-                      ),
-                      // On a very short screen the bucket needs this place.
-                      if (MediaQuery.sizeOf(context).height -
-                              MediaQuery.viewPaddingOf(context).bottom >
-                          620)
-                        IgnorePointer(
-                          child: Center(
-                            child: FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: Text(
-                                waiting == 0
-                                    ? 'Drop in your first thought'
-                                    : 'Tap to open  ·  Hold to finish',
-                                style: text.bodySmall?.copyWith(
-                                  color: Colors.white70,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      const SizedBox(height: 14),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                        children: [
-                          _GlassButton(
-                            tooltip: 'Pick one for me',
-                            icon: Icons.casino_rounded,
-                            onPressed: waiting == 0 ? null : _choose,
-                          ),
-                          SizedBox.square(
-                            dimension: 72,
-                            child: FloatingActionButton(
-                              tooltip: 'Add to bucket',
-                              shape: const CircleBorder(),
-                              backgroundColor: paper,
-                              foregroundColor: ink,
-                              onPressed: _add,
-                              child: const Icon(Icons.add_rounded, size: 36),
-                            ),
-                          ),
-                          _GlassButton(
-                            tooltip: 'Sketch something',
-                            icon: Icons.draw_rounded,
-                            onPressed: _sketch,
-                          ),
-                        ],
-                      ),
-                    ],
-                  );
-                },
+                      ],
+                    );
+                  },
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

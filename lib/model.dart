@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+
+import 'vault.dart';
 
 enum OrbKind {
   plan('Plan', Color(0xFFEC7A5C), Icons.flag_rounded),
@@ -64,6 +66,9 @@ class Attachment {
 
   /// File name inside the store's media folder.
   final String file;
+
+  /// What the vault calls it.
+  String get place => 'media/$file';
 
   Map<String, dynamic> toJson() => {
     'kind': kind.name,
@@ -241,11 +246,12 @@ class Orb {
   );
 }
 
-/// Keeps every orb in one JSON file, with attachments copied next to it.
+/// Keeps every orb in one JSON file, with attachments next to it.
 class BucketStore extends ChangeNotifier {
-  BucketStore(this.root);
+  BucketStore(this.vault);
 
-  final Directory root;
+  final Vault vault;
+  StreamSubscription<void>? _elsewhere;
   final List<Orb> _orbs = [];
   Future<void>? _saving;
   bool _unsaved = false;
@@ -257,11 +263,10 @@ class BucketStore extends ChangeNotifier {
   /// and the damaged file was kept.
   bool recovered = false;
 
-  File get _file => File('${root.path}/bucket.json');
+  static const _main = 'bucket.json';
 
   /// A copy from the last time the app opened well.
-  File get _backup => File('${root.path}/bucket.backup.json');
-  Directory get _media => Directory('${root.path}/media');
+  static const _backup = 'bucket.backup.json';
 
   List<Orb> get inBucket => [
     for (final o in _orbs)
@@ -272,25 +277,22 @@ class BucketStore extends ChangeNotifier {
       if (o.isDone) o,
   ]..sort((a, b) => a.doneAt!.compareTo(b.doneAt!));
 
-  String pathOf(Attachment a) => '${_media.path}/${a.file}';
-
   static String newId() =>
       '${DateTime.now().microsecondsSinceEpoch}${Random().nextInt(900) + 100}';
 
-  /// Throws only when the phone's storage itself cannot be used.
+  /// Throws only when the device's storage itself cannot be used.
   Future<void> load() async {
-    await _media.create(recursive: true);
-    final exists = await _file.exists();
-    var found = await _read(_file);
+    final bytes = await vault.read(_main);
+    var found = _understand(bytes);
     final healthy = found != null && found.lost == 0;
     // Never overwrite someone's plans, even when they cannot be read.
-    final kept = '${_file.path}.${newId()}.broken';
+    final kept = '$_main.${newId()}.broken';
     if (found == null) {
-      if (exists) await _file.rename(kept);
-      found = await _read(_backup);
-      recovered = exists || found != null;
+      if (bytes != null) await vault.move(_main, kept);
+      found = _understand(await vault.read(_backup));
+      recovered = bytes != null || found != null;
     } else if (!healthy) {
-      await _file.copy(kept);
+      await vault.write(kept, bytes!);
       recovered = true;
     }
     _orbs
@@ -299,24 +301,41 @@ class BucketStore extends ChangeNotifier {
     if (recovered) _changed();
     if (healthy) {
       try {
-        await _replace(_backup, await _file.readAsString());
-      } on FileSystemException catch (e) {
+        await vault.write(_backup, bytes!);
+      } catch (e) {
         debugPrint('No backup this time: $e');
       }
     }
+    _elsewhere ??= vault.changedElsewhere.listen((_) => _catchUp());
     notifyListeners();
   }
 
-  /// Every orb that can be read, and how many could not. Null when the file is
-  /// missing or makes no sense at all.
-  static Future<({List<Orb> orbs, int lost})?> _read(File file) async {
-    if (!await file.exists()) return null;
-    final bytes = await file.readAsBytes();
+  /// Another tab saved something: show that here as well.
+  Future<void> _catchUp() async {
+    if (_saving != null) return;
+    final found = _understand(await vault.read(_main));
+    if (found == null || found.lost > 0 || _saving != null) return;
+    _orbs
+      ..clear()
+      ..addAll(found.orbs);
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _elsewhere?.cancel();
+    super.dispose();
+  }
+
+  /// Every orb that can be read, and how many could not. Null when there is
+  /// nothing, or when it makes no sense at all.
+  static ({List<Orb> orbs, int lost})? _understand(Uint8List? bytes) {
+    if (bytes == null) return null;
     final List<dynamic> data;
     try {
       data = jsonDecode(utf8.decode(bytes)) as List;
     } catch (e) {
-      debugPrint('${file.path} cannot be read: $e');
+      debugPrint('The saved plans cannot be read: $e');
       return null;
     }
     final orbs = <Orb>[];
@@ -367,30 +386,25 @@ class BucketStore extends ChangeNotifier {
     }
   }
 
-  /// Reserves a path in the media folder for a new file.
-  ({String file, String path}) newMediaPath(String extension) {
+  /// A name for a new file in the media folder.
+  static String newFile(String extension) {
     final safe = extension.replaceAll(RegExp('[^A-Za-z0-9]'), '');
-    final file = safe.isEmpty ? newId() : '${newId()}.$safe';
-    return (file: file, path: '${_media.path}/$file');
+    return safe.isEmpty ? newId() : '${newId()}.$safe';
   }
+
+  ImageProvider picture(Attachment a) => vault.image(a.place);
 
   Future<Attachment> addSketch(Uint8List png) async {
-    final slot = newMediaPath('png');
-    await File(slot.path).writeAsBytes(png, flush: true);
-    return Attachment(
+    final a = Attachment(
       kind: AttachmentKind.image,
       name: 'Sketch',
-      file: slot.file,
+      file: newFile('png'),
     );
+    await vault.write(a.place, png);
+    return a;
   }
 
-  Future<void> deleteMedia(Attachment a) async {
-    try {
-      await File(pathOf(a)).delete();
-    } on FileSystemException {
-      // Already gone.
-    }
-  }
+  Future<void> deleteMedia(Attachment a) => vault.delete(a.place);
 
   void _changed() {
     _unsaved = true;
@@ -422,14 +436,7 @@ class BucketStore extends ChangeNotifier {
   }
 
   @protected
-  Future<void> write(String json) => _replace(_file, json);
-
-  /// Write then rename, so a crash cannot leave a half-written file.
-  static Future<void> _replace(File file, String text) async {
-    final tmp = File('${file.path}.tmp');
-    await tmp.writeAsString(text, flush: true);
-    await tmp.rename(file.path);
-  }
+  Future<void> write(String json) => vault.write(_main, utf8.encode(json));
 
   /// Completes once everything so far is on disk.
   Future<void> flushed() async => _saving;

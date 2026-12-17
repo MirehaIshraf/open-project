@@ -1,8 +1,9 @@
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
+import 'laptop.dart';
 import 'posters.dart';
 
 /// Opens the sketchpad. Returns the drawing as PNG bytes.
@@ -10,7 +11,7 @@ Future<Uint8List?> openSketchpad(BuildContext context) =>
     Navigator.of(context).push(
       MaterialPageRoute<Uint8List>(
         fullscreenDialog: true,
-        builder: (_) => const SketchPage(),
+        builder: (_) => const EscapeLeaves(ownFocus: true, child: SketchPage()),
       ),
     );
 
@@ -99,6 +100,11 @@ class _SketchPageState extends State<SketchPage> {
     super.dispose();
   }
 
+  void _undo() {
+    if (_drawing.strokes.isEmpty) return;
+    _drawing.change(_drawing.strokes.removeLast);
+  }
+
   Future<void> _done() async {
     setState(() => _saving = true);
     final size = _canvasKey.currentContext!.size!;
@@ -147,61 +153,76 @@ class _SketchPageState extends State<SketchPage> {
           onPopInvokedWithResult: (popped, _) {
             if (!popped) _leave();
           },
-          child: Scaffold(
-            appBar: AppBar(
-              title: const Text('Sketch'),
-              actions: [
-                IconButton(
-                  tooltip: 'Undo',
-                  icon: const Icon(Icons.undo_rounded),
-                  onPressed: empty
-                      ? null
-                      : () => _drawing.change(_drawing.strokes.removeLast),
+          child: CallbackShortcuts(
+            bindings: {
+              for (final mac in const [true, false])
+                SingleActivator(
+                  LogicalKeyboardKey.keyZ,
+                  meta: mac,
+                  control: !mac,
+                ): _undo,
+            },
+            child: Focus(
+              autofocus: true,
+              skipTraversal: true,
+              child: Scaffold(
+                appBar: AppBar(
+                  title: const Text('Sketch'),
+                  actions: [
+                    IconButton(
+                      tooltip: 'Undo',
+                      icon: const Icon(Icons.undo_rounded),
+                      onPressed: empty ? null : _undo,
+                    ),
+                    TextButton(
+                      onPressed: empty || _saving ? null : _done,
+                      child: const Text('Keep it'),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
                 ),
-                TextButton(
-                  onPressed: empty || _saving ? null : _done,
-                  child: const Text('Keep it'),
-                ),
-                const SizedBox(width: 8),
-              ],
-            ),
-            body: SafeArea(
-              child: Column(
-                children: [
-                  Expanded(child: canvas!),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    child: Row(
-                      children: [
-                        for (final (color, name) in _colors)
-                          _Tool(
-                            tooltip: name,
-                            onPressed: () => setState(() => _color = color),
-                            icon: AnimatedContainer(
-                              duration: const Duration(milliseconds: 160),
-                              width: _color == color ? 34 : 24,
-                              height: _color == color ? 34 : 24,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: color,
-                                border: Border.all(
-                                  color: paper,
-                                  width: _color == color ? 3 : 1,
+                body: SafeArea(
+                  child: Column(
+                    children: [
+                      Expanded(child: canvas!),
+                      Container(
+                        constraints: const BoxConstraints(maxWidth: 560),
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        child: Row(
+                          children: [
+                            for (final (color, name) in _colors)
+                              _Tool(
+                                tooltip: name,
+                                onPressed: () => setState(() => _color = color),
+                                icon: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 160),
+                                  width: _color == color ? 34 : 24,
+                                  height: _color == color ? 34 : 24,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: color,
+                                    border: Border.all(
+                                      color: paper,
+                                      width: _color == color ? 3 : 1,
+                                    ),
+                                  ),
                                 ),
                               ),
+                            _Tool(
+                              tooltip: _thick ? 'Thin brush' : 'Thick brush',
+                              icon: Icon(
+                                _thick
+                                    ? Icons.brush_rounded
+                                    : Icons.edit_rounded,
+                              ),
+                              onPressed: () => setState(() => _thick = !_thick),
                             ),
-                          ),
-                        _Tool(
-                          tooltip: _thick ? 'Thin brush' : 'Thick brush',
-                          icon: Icon(
-                            _thick ? Icons.brush_rounded : Icons.edit_rounded,
-                          ),
-                          onPressed: () => setState(() => _thick = !_thick),
+                          ],
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
           ),

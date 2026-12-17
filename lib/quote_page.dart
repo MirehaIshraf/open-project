@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'laptop.dart';
 import 'posters.dart';
 import 'thoughts.dart';
 
@@ -11,7 +12,8 @@ Future<String?> openQuotePage(BuildContext context, {String words = ''}) =>
     Navigator.of(context).push(
       MaterialPageRoute<String>(
         fullscreenDialog: true,
-        builder: (_) => QuotePage(words: words),
+        builder: (_) =>
+            EscapeLeaves(ownFocus: true, child: QuotePage(words: words)),
       ),
     );
 

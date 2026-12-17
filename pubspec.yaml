@@ -40,6 +40,7 @@ dependencies:
   flutter_local_notifications: ^22.3.3
   timezone: ^0.11.2
   flutter_timezone: ^5.1.1
+  web: 1.1.1
 
 dev_dependencies:
   flutter_test:
@@ -65,6 +66,9 @@ flutter:
 
   assets:
     - assets/fonts/OFL.txt
+    # A browser has no fonts to lend. Phones do, so they do not carry these.
+    - path: assets/web/
+      platforms: [web]
 
   fonts:
     - family: DM Serif Display

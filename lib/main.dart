@@ -1,16 +1,16 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:path_provider/path_provider.dart';
 
 import 'glow.dart';
 import 'home.dart';
+import 'laptop.dart';
 import 'model.dart';
 import 'notifier.dart';
 import 'posters.dart';
+import 'vault.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -21,6 +21,13 @@ Future<void> main() async {
     yield LicenseEntryWithLineBreaks([
       'DM Serif Display',
     ], await rootBundle.loadString('assets/fonts/OFL.txt'));
+    if (!kIsWeb) return;
+    yield LicenseEntryWithLineBreaks([
+      'Noto Sans Bengali',
+    ], await rootBundle.loadString('assets/web/NotoSansBengali-OFL.txt'));
+    yield LicenseEntryWithLineBreaks([
+      'Roboto',
+    ], await rootBundle.loadString('assets/web/Roboto-LICENSE.txt'));
   });
   // Without these two the bucket is only a little plainer.
   await Future.wait([_tryTo(Grain.load), _tryTo(Glow.load)]);
@@ -38,8 +45,7 @@ Future<void> _tryTo(Future<void> Function() step) async {
 Future<void> _open() async {
   final BucketStore store;
   try {
-    final docs = await getApplicationDocumentsDirectory();
-    store = BucketStore(Directory('${docs.path}/bucket'));
+    store = BucketStore(await openVault());
     await store.load();
   } catch (e) {
     debugPrint('The bucket cannot be opened: $e');
@@ -81,9 +87,9 @@ class CannotOpen extends StatelessWidget {
                   ),
                   const SizedBox(height: 12),
                   const Text(
-                    'Your plans are still on this phone, but its storage is '
-                    'not answering. Free some space or restart the phone, '
-                    'then try again.',
+                    'Your plans are still on this device, but its storage is '
+                    'not answering. Free some space or restart it, then try '
+                    'again.',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: Colors.white70, height: 1.4),
                   ),
@@ -123,6 +129,9 @@ class BucketApp extends StatelessWidget {
       title: 'Bucket',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
+        // A browser would look for the computer's own font, and not find it.
+        fontFamily: kIsWeb ? 'Roboto' : null,
+        fontFamilyFallback: fallbackFonts,
         colorScheme: ColorScheme.fromSeed(
           seedColor: const Color(0xFFEC7A5C),
           brightness: Brightness.dark,

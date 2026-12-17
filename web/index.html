@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <base href="$FLUTTER_BASE_HREF">
+  <meta charset="UTF-8">
+  <title>Bucket</title>
+  <meta name="description" content="Your plans, work and ideas, alive in a bucket.">
+  <meta name="theme-color" content="#181A33">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Bucket">
+  <link rel="apple-touch-icon" href="icons/Icon-maskable-192.png">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="manifest" href="manifest.json">
+  <style>
+    html, body { height: 100%; margin: 0; background: #181A33; }
+    #opening {
+      position: fixed; inset: 0; display: grid; place-content: center;
+      justify-items: center; gap: 12px; color: #F2E8D5;
+      font: 16px/1.5 system-ui, sans-serif; text-align: center;
+      transition: opacity .4s;
+    }
+    #opening.gone { opacity: 0; pointer-events: none; }
+    #opening svg { width: 132px; height: 132px; }
+    #opening circle, #opening g { animation: hop .9s ease-in-out infinite alternate; }
+    #opening p { margin: 0 24px; max-width: 34ch; }
+    @keyframes hop { to { transform: translateY(-9px); } }
+    @media (prefers-reduced-motion: reduce) { #opening * { animation: none !important; } }
+  </style>
+</head>
+<body>
+  <div id="opening" role="status" aria-label="Opening Bucket">
+    <svg viewBox="27 18 54 66" aria-hidden="true"><circle cx="54" cy="41" r="11" fill="#FFD98A"/><g fill="#1A1B3D"><ellipse cx="50" cy="40.2" rx="1.6" ry="2.2"/><ellipse cx="58" cy="40.2" rx="1.6" ry="2.2"/></g><path d="M34 49h40l-6 28H40z" fill="#fff" fill-opacity=".2" stroke="#fff" stroke-width="2.5" stroke-linejoin="round"/></svg>
+    <p id="trouble" hidden></p>
+  </div>
+  <noscript>Bucket needs JavaScript to open.</noscript>
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>

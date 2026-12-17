@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:math';
 import 'dart:ui' as ui;
 
@@ -10,12 +9,15 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import 'balls.dart';
+import 'bucket_art.dart';
 import 'glow.dart';
 import 'model.dart';
 import 'pace.dart';
 import 'posters.dart';
+import 'robot_art.dart';
 import 'scenery.dart';
 import 'wonders.dart';
+import 'workshop.dart';
 import 'world.dart';
 
 const _holdStart = 0.25;
@@ -55,7 +57,9 @@ class _BucketViewState extends State<BucketView>
   Offset _down = Offset.zero;
   Body? _pressed;
   bool _slidingSky = false;
+  bool _swinging = false;
   double _held = 0;
+  final _cursor = ValueNotifier<MouseCursor>(MouseCursor.defer);
   DateTime _lastKnock = DateTime(0);
 
   final Map<String, ui.Image?> _photos = {};
@@ -69,6 +73,7 @@ class _BucketViewState extends State<BucketView>
   void initState() {
     super.initState();
     widget.store.addListener(_sync);
+    PaintingBinding.instance.systemFonts.addListener(_rewrite);
     _world.onKnock = _knock;
     _ticker = createTicker(_tick)..start();
     // Debug builds are slow on every phone.
@@ -84,6 +89,7 @@ class _BucketViewState extends State<BucketView>
   @override
   void dispose() {
     widget.store.removeListener(_sync);
+    PaintingBinding.instance.systemFonts.removeListener(_rewrite);
     _world.onKnock = null;
     _ticker.dispose();
     if (!kDebugMode) _pace.stop();
@@ -92,7 +98,13 @@ class _BucketViewState extends State<BucketView>
     }
     _balls.dispose();
     _backdrop.dispose();
+    _cursor.dispose();
     super.dispose();
+  }
+
+  void _rewrite() {
+    _balls.rewrite();
+    RobotArt.rewrite();
   }
 
   void _knock(double speed) {
@@ -126,8 +138,24 @@ class _BucketViewState extends State<BucketView>
   Future<void> _loadPhoto(Attachment a) async {
     if (!mounted || !_photos.containsKey(a.file)) return;
     try {
-      final bytes = await File(widget.store.pathOf(a)).readAsBytes();
-      final codec = await ui.instantiateImageCodec(bytes, targetWidth: 200);
+      final bytes = await widget.store.vault.read(a.place);
+      if (bytes == null) return;
+      final codec = await ui.instantiateImageCodecWithSize(
+        await ui.ImmutableBuffer.fromUint8List(bytes),
+        // Its short side fills the ball, so wide pictures stay sharp as well.
+        getTargetSize: (width, height) {
+          final scale = min(
+            320 / min(width, height),
+            1000 / max(width, height),
+          );
+          return scale >= 1
+              ? const ui.TargetImageSize()
+              : ui.TargetImageSize(
+                  width: max(1, (width * scale).round()),
+                  height: max(1, (height * scale).round()),
+                );
+        },
+      );
       final image = (await codec.getNextFrame()).image;
       codec.dispose();
       if (mounted && _photos.containsKey(a.file)) {
@@ -167,13 +195,16 @@ class _BucketViewState extends State<BucketView>
     _pointer = null;
     _pressed = null;
     _held = 0;
-    _world.dragged = null;
+    _world.letGo();
     if (_slidingSky) _world.ambience.letGo();
     _slidingSky = false;
+    if (_swinging) _world.pull = const Offset(0, 1);
+    _swinging = false;
   }
 
   void _onDown(PointerDownEvent e) {
-    if (_pointer != null) return;
+    // The right button must never hold a ball until it flies away.
+    if (_pointer != null || e.buttons & kPrimaryButton == 0) return;
     _pointer = e.pointer;
     _down = e.localPosition;
     _held = 0;
@@ -182,8 +213,20 @@ class _BucketViewState extends State<BucketView>
 
   void _onMove(PointerMoveEvent e) {
     if (e.pointer != _pointer) return;
-    final moved = (e.localPosition - _down).distance > kTouchSlop;
+    final moved = (e.localPosition - _down).distance > _slop(e.kind);
     if (_pressed == null) {
+      // Without a motion sensor, the bucket is tilted by its glass.
+      if (!_swinging &&
+          moved &&
+          _world.pull != null &&
+          _world.onBucket(_down)) {
+        _swinging = true;
+      }
+      if (_swinging) {
+        final turn = ((e.localPosition.dx - _down.dx) / 110).clamp(-2.6, 2.6);
+        _world.pull = Offset(sin(turn), cos(turn));
+        return;
+      }
       // Slide the sky to another hour; it drifts back when let go.
       if (!_slidingSky && moved && _down.dy < _skyline(_down.dx)) {
         _slidingSky = true;
@@ -195,10 +238,33 @@ class _BucketViewState extends State<BucketView>
     }
     if (_world.dragged == null && moved) {
       HapticFeedback.selectionClick();
-      _world.dragged = _pressed;
+      _world.grab(_pressed!);
     }
-    _world.dragTarget = _world.toBucket(e.localPosition);
+    _world.dragTarget = e.localPosition;
   }
+
+  /// A mouse is steadier than a finger.
+  static double _slop(PointerDeviceKind kind) =>
+      kind == PointerDeviceKind.mouse ? 5 : kTouchSlop;
+
+  void _onHover(PointerHoverEvent e) {
+    final at = e.localPosition;
+    _cursor.value =
+        _world.hit(at) != null ||
+            _world.robot.touches(at) ||
+            _world.hitStar(at) != null ||
+            _onWonder(at)
+        ? SystemMouseCursors.click
+        : _world.pull != null && _world.onBucket(at)
+        ? SystemMouseCursors.grab
+        : MouseCursor.defer;
+  }
+
+  bool _onWonder(Offset at) =>
+      _world.ambience.wonder != null &&
+      (wonderSpot(_world.ambience, _world.size) - const Offset(0, 30) - at)
+              .distance <
+          64;
 
   double _skyline(double x) => Scenery.ridge(_world.size, x);
 
@@ -208,18 +274,21 @@ class _BucketViewState extends State<BucketView>
     final tapped =
         _world.dragged == null &&
         !_slidingSky &&
+        !_swinging &&
         _held < _holdStart &&
-        (e.localPosition - _down).distance <= kTouchSlop;
+        (e.localPosition - _down).distance <= _slop(e.kind);
     _release();
     if (!tapped) return;
     final at = e.localPosition;
-    final orb = pressed?.orb ?? _world.hitStar(at);
+    final onRobot = pressed == null && _world.robot.touches(at);
+    final orb = pressed?.orb ?? (onRobot ? null : _world.hitStar(at));
     final sky = _world.ambience;
-    if (orb != null) {
+    if (onRobot) {
+      HapticFeedback.lightImpact();
+      _world.robot.poke();
+    } else if (orb != null) {
       widget.onOpen(orb);
-    } else if (sky.wonder != null &&
-        ((wonderSpot(sky, _world.size) - const Offset(0, 30)) - at).distance <
-            64) {
+    } else if (_onWonder(at)) {
       HapticFeedback.lightImpact();
       sky.touchWonder();
     } else if (at.dy < _skyline(at.dx)) {
@@ -252,23 +321,29 @@ class _BucketViewState extends State<BucketView>
             onPointerDown: _onDown,
             onPointerMove: _onMove,
             onPointerUp: _onUp,
+            onPointerHover: _onHover,
             onPointerCancel: (e) {
               if (e.pointer == _pointer) _release();
             },
-            // The scene repaints every frame; nothing else should.
-            child: RepaintBoundary(
-              child: CustomPaint(
-                size: Size.infinite,
-                painter: _BucketPainter(
-                  _world,
-                  _balls,
-                  _backdrop,
-                  _photos,
-                  MediaQuery.devicePixelRatioOf(context),
-                  () => (
-                    id: _pressed?.orb.id,
-                    progress: ((_held - _holdStart) / (_holdEnd - _holdStart))
-                        .clamp(0.0, 1.0),
+            child: ValueListenableBuilder(
+              valueListenable: _cursor,
+              builder: (_, cursor, scene) =>
+                  MouseRegion(cursor: cursor, child: scene),
+              // The scene repaints every frame; nothing else should.
+              child: RepaintBoundary(
+                child: CustomPaint(
+                  size: Size.infinite,
+                  painter: _BucketPainter(
+                    _world,
+                    _balls,
+                    _backdrop,
+                    _photos,
+                    MediaQuery.devicePixelRatioOf(context),
+                    () => (
+                      id: _pressed?.orb.id,
+                      progress: ((_held - _holdStart) / (_holdEnd - _holdStart))
+                          .clamp(0.0, 1.0),
+                    ),
                   ),
                 ),
               ),
@@ -356,10 +431,13 @@ class _BucketPainter extends CustomPainter {
     } else {
       _scene(canvas, size);
     }
-    _bucket(canvas, size);
+    _bucket(canvas);
     if (w.ambience.detail > 1) {
       Scenery(canvas, size, w.ambience, w.time, w.gravity).weather(front: true);
     }
+    final robot = RobotArt(canvas, w)..behind();
+    _balls(canvas, (b) => b.out);
+    robot.front();
     for (final f in w.flights) {
       _flight(canvas, f);
     }
@@ -377,9 +455,11 @@ class _BucketPainter extends CustomPainter {
     }
     scenery.clouds();
     scenery.trees();
+    final workshop = Workshop(canvas, w)..far();
     paintWonder(canvas, size, w.ambience, w.time);
     paintCyclone(canvas, size, w.ambience, w.time);
     scenery.land();
+    workshop.paint();
     paintTheLiftedOne(canvas, size, w.ambience, w.time, w.gravity);
     scenery.weather(front: false);
     // Behind the bucket only: the balls stay clean and bright.
@@ -388,63 +468,32 @@ class _BucketPainter extends CustomPainter {
     }
   }
 
-  void _bucket(Canvas canvas, Size size) {
-    final rimH = w.topHalf * 0.22 * (0.85 + 0.3 * w.gravity.dy.clamp(0, 1));
-    final rim = Rect.fromCenter(
-      center: Offset(w.cx, w.top),
-      width: w.topHalf * 2 + 10,
-      height: rimH * 2,
-    );
-    final baseH = rimH * 0.6;
-    final base = Rect.fromCenter(
-      center: Offset(w.cx, w.bottom),
-      width: w.bottomHalf * 2 + 10,
-      height: baseH * 2,
-    );
-    final body = Path()
-      ..moveTo(rim.left, w.top)
-      ..lineTo(base.left, w.bottom)
-      ..arcTo(base, pi, -pi, false)
-      ..lineTo(rim.right, w.top)
-      ..arcTo(rim, 0, pi, false)
-      ..close();
-    final inside = Path()
-      ..moveTo(rim.left, w.top)
-      ..lineTo(base.left, w.bottom)
-      ..arcTo(base, pi, -pi, false)
-      ..lineTo(rim.right, w.top)
-      ..arcTo(rim, 0, -pi, false)
-      ..close();
+  void _bucket(Canvas canvas) {
+    final bucket = BucketArt(canvas, w)
+      ..ground()
+      ..enter()
+      ..back();
+    // Those above a net lie on it, and all others are behind the glass.
+    bool isAbove(Body b) => w.net > 0 && b.over;
+    _balls(canvas, (b) => !b.out && !isAbove(b));
+    bucket
+      ..front()
+      ..net();
+    _balls(canvas, (b) => !b.out && isAbove(b));
+    RobotArt(canvas, w).onNet();
+    canvas.restore();
+  }
 
-    _shadow(canvas, base.shift(Offset(w.shift.dx, 0)));
-    canvas.save();
-    final foot = Offset(w.cx, w.bottom + _foot);
-    canvas.translate(foot.dx + w.shift.dx, foot.dy + w.shift.dy);
-    canvas.rotate(w.lean);
-    canvas.translate(-foot.dx, -foot.dy);
-    _handle(canvas, rim);
-    canvas.drawPath(
-      inside,
-      Paint()
-        ..shader = ui.Gradient.linear(rim.topCenter, base.bottomCenter, [
-          const Color(0x99141433),
-          const Color(0xCC141433),
-        ]),
-    );
-    canvas.drawArc(
-      rim,
-      pi,
-      pi,
-      false,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2
-        ..color = const Color(0x66FFFFFF),
-    );
-
+  void _balls(Canvas canvas, bool Function(Body) wanted) {
+    final some = [
+      for (final b in w.bodies)
+        if (!b.hidden && wanted(b)) b,
+    ];
+    if (some.isEmpty) return;
     balls.paint(
       canvas,
       w,
+      some,
       pixelRatio: pixelRatio,
       photoOf: (o) {
         final photo = o.poster == null ? o.photo : null;
@@ -452,8 +501,6 @@ class _BucketPainter extends CustomPainter {
       },
       hold: hold(),
     );
-    _glass(canvas, body, rim, base);
-    canvas.restore();
   }
 
   void _background(Canvas canvas, Size size) {
@@ -527,7 +574,7 @@ class _BucketPainter extends CustomPainter {
     final cloudy = w.ambience.isOvercast ? w.ambience.amount * 0.6 : 0;
     final light =
         (0.6 + 0.4 * min(w.stars.length, 20) / 20) * night * (1 - cloudy);
-    final radius = size.width * 0.47;
+    final radius = min(size.width * 0.47, size.height * 0.3);
     final centre = Offset(
       size.width * 0.54 + w.gravity.dx * 22,
       size.height * 0.225 + (w.gravity.dy - 1) * 12,
@@ -643,153 +690,6 @@ class _BucketPainter extends CustomPainter {
       Paint()..color = Color.lerp(color, Colors.white, 0.55)!,
     );
     canvas.restore();
-  }
-
-  void _shadow(Canvas canvas, Rect base) {
-    // One long shadow, thrown by the light on the horizon.
-    final y = base.bottom + _foot - 4;
-    // Two thin layers make a soft edge, without a costly blur.
-    for (final out in const [2.0, -1.5]) {
-      canvas.drawPath(
-        Path()
-          ..moveTo(base.left + 12 - out * 2, y - 8 - out)
-          ..lineTo(base.right - 8, y - 12 - out)
-          ..lineTo(base.right + base.width * 0.42 + out * 2, y + 14)
-          ..lineTo(base.right + base.width * 0.1, y + 26 + out)
-          ..close(),
-        Paint()..color = const Color(0x40140C22),
-      );
-    }
-  }
-
-  void _handle(Canvas canvas, Rect rim) {
-    final sway = (w.gravity.dx * 0.1 - w.lean) * 320 + w.gravity.dx * 18;
-    final rise = w.topHalf * 1.22 * (w.gravity.dy < 0 ? 0.8 : 1);
-    final path = Path()
-      ..moveTo(rim.left + 2, w.top)
-      ..cubicTo(
-        rim.left + 10 + sway,
-        w.top - rise,
-        rim.right - 10 + sway,
-        w.top - rise,
-        rim.right - 2,
-        w.top,
-      );
-    final wire = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..strokeWidth = 2.5
-      ..color = paper.withValues(alpha: 0.75);
-    canvas.drawPath(path, wire);
-    // A turned wooden grip.
-    final metric = path.computeMetrics().first;
-    final grip = metric.extractPath(metric.length * 0.41, metric.length * 0.59);
-    canvas.drawPath(
-      grip,
-      wire
-        ..strokeWidth = 10
-        ..color = const Color(0xFFB4513B),
-    );
-    canvas.drawPath(
-      grip.shift(const Offset(0, -2.5)),
-      wire
-        ..strokeWidth = 2
-        ..color = const Color(0xFFEDA27F),
-    );
-  }
-
-  static const _foot = 26.0;
-
-  /// The slice of the bucket's front between two depths (0 = rim, 1 = floor).
-  Path _band(Rect rim, Rect base, double from, double to) {
-    Rect ring(double t) {
-      final extra = max(0.0, t - 1);
-      final r = Rect.lerp(rim, base, min(t, 1))!;
-      if (extra == 0) return r;
-      final drop = extra * (w.bottom - w.top);
-      return Rect.fromCenter(
-        center: r.center + Offset(0, drop),
-        width: r.width - drop * 0.38,
-        height: r.height,
-      );
-    }
-
-    final a = ring(from), b = ring(to);
-    return Path()
-      ..moveTo(a.left, a.center.dy)
-      ..arcTo(a, pi, -pi, false)
-      ..lineTo(b.right, b.center.dy)
-      ..arcTo(b, 0, pi, false)
-      ..close();
-  }
-
-  void _glass(Canvas canvas, Path body, Rect rim, Rect base) {
-    final across = [Offset(rim.left, 0), Offset(rim.right, 0)];
-    canvas.drawPath(
-      body,
-      Paint()
-        ..shader = ui.Gradient.linear(
-          across[0],
-          across[1],
-          const [
-            Color(0x4DF2E8D5),
-            Color(0x10F2E8D5),
-            Color(0x00F2E8D5),
-            Color(0x0CF2E8D5),
-            Color(0x40F2E8D5),
-          ],
-          const [0, 0.12, 0.5, 0.88, 1],
-        ),
-    );
-
-    // Painted bands: a thin pair under the rim, and a solid striped foot.
-    final end = 1 + _foot / (w.bottom - w.top);
-    final bands = [
-      (0.035, 0.07, const Color(0xFFEC7A5C)),
-      (0.085, 0.1, const Color(0xFFEDBB55)),
-      (1.0, 1 + (end - 1) * 0.36, paper),
-      (1 + (end - 1) * 0.36, 1 + (end - 1) * 0.7, const Color(0xFFEC7A5C)),
-      (1 + (end - 1) * 0.7, end, const Color(0xFF2F6F73)),
-    ];
-    for (final (from, to, color) in bands) {
-      canvas.drawPath(_band(rim, base, from, to), Paint()..color = color);
-    }
-    // Round the paint off with shade at both sides.
-    final shade = Paint()
-      ..shader = ui.Gradient.linear(
-        across[0],
-        across[1],
-        const [
-          Color(0x55181A33),
-          Color(0x00181A33),
-          Color(0x00181A33),
-          Color(0x88181A33),
-        ],
-        const [0.02, 0.3, 0.55, 0.98],
-      );
-    canvas.drawPath(_band(rim, base, 0.035, 0.1), shade);
-    canvas.drawPath(_band(rim, base, 1, end), shade);
-
-    final edge = Paint()
-      ..strokeWidth = 1.5
-      ..color = paper.withValues(alpha: 0.5);
-    canvas.drawLine(rim.centerLeft, base.centerLeft, edge);
-    canvas.drawLine(rim.centerRight, base.centerRight, edge);
-    canvas.drawArc(
-      rim,
-      0,
-      pi,
-      false,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeCap = StrokeCap.round
-        ..strokeWidth = 5
-        ..color = paper,
-    );
-    for (final p in [rim.centerLeft, rim.centerRight]) {
-      canvas.drawCircle(p, 6, Paint()..color = const Color(0xFFEDBB55));
-      canvas.drawCircle(p, 2.2, Paint()..color = ink);
-    }
   }
 
   void _flight(Canvas canvas, Flight f) {

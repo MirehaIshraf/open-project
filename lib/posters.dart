@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -48,10 +47,9 @@ class OrbArt extends StatelessWidget {
           ? PosterView(art)
           : RawImage(image: print, fit: BoxFit.cover);
     }
-    return Image.file(
-      File(store.pathOf(photo)),
+    return Image(
+      image: ResizeImage(store.picture(photo), width: small ? 200 : 900),
       fit: BoxFit.cover,
-      cacheWidth: small ? 200 : 900,
       errorBuilder: (_, _, _) => PosterView(posterOf(orb)),
     );
   }

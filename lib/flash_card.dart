@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'attachments.dart';
+import 'laptop.dart';
 import 'model.dart';
 import 'posters.dart';
 import 'thoughts.dart';
@@ -87,20 +89,76 @@ class _DeckState extends State<_Deck> {
     super.dispose();
   }
 
+  static void _turn(
+    Future<void> Function({required Duration duration, required Curve curve})
+    move,
+  ) => unawaited(
+    move(
+      duration: const Duration(milliseconds: 300),
+      curve: Curves.easeOutCubic,
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
+    final height = min(size.height * 0.72, size.width * 0.84 / 0.66);
+    // A wide window still shows upright cards, with their neighbours beside.
+    final width = min(size.width, max(420.0, height * 0.66 / 0.84));
+    Widget beside(VoidCallback turn) => Expanded(
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          excludeFromSemantics: true,
+          onTap: turn,
+        ),
+      ),
+    );
     return Center(
       child: SizedBox(
-        height: min(size.height * 0.72, size.width * 0.84 / 0.66),
-        child: PageView.builder(
-          controller: _pages,
-          itemCount: widget.deck.length,
-          onPageChanged: (_) => HapticFeedback.selectionClick(),
-          itemBuilder: (_, i) => Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 7),
-            child: FlashCard(store: widget.store, data: widget.deck[i]),
-          ),
+        height: height,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                beside(() => _turn(_pages.previousPage)),
+                SizedBox(width: width),
+                beside(() => _turn(_pages.nextPage)),
+              ],
+            ),
+            SizedBox(
+              width: width,
+              child: CallbackShortcuts(
+                bindings: {
+                  const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
+                      _turn(_pages.nextPage),
+                  const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
+                      _turn(_pages.previousPage),
+                },
+                child: Focus(
+                  autofocus: true,
+                  child: MouseDrag(
+                    child: PageView.builder(
+                      controller: _pages,
+                      clipBehavior: Clip.none,
+                      itemCount: widget.deck.length,
+                      onPageChanged: (_) => HapticFeedback.selectionClick(),
+                      itemBuilder: (_, i) => Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 7),
+                        child: FlashCard(
+                          store: widget.store,
+                          data: widget.deck[i],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -229,7 +287,9 @@ class _FlashCardState extends State<FlashCard> {
           FittedBox(
             fit: BoxFit.scaleDown,
             child: Text(
-              'Tap to turn  ·  Swipe for more',
+              onLaptop
+                  ? 'Click to turn  ·  Arrow keys for more'
+                  : 'Tap to turn  ·  Swipe for more',
               style: text.labelMedium?.copyWith(
                 color: ink.withValues(alpha: 0.7),
               ),
@@ -290,7 +350,7 @@ class _FlashCardState extends State<FlashCard> {
                         borderRadius: BorderRadius.circular(16),
                         child: AttachmentTile(
                           attachment: voice.last,
-                          path: widget.store.pathOf(voice.last),
+                          store: widget.store,
                         ),
                       ),
                     ],

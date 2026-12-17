@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'laptop.dart';
 import 'model.dart';
 import 'posters.dart';
 
@@ -184,25 +185,27 @@ class _AlarmSheetState extends State<_AlarmSheet> {
           _sky(),
           SizedBox(
             height: 76,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              children: [
-                for (final (label, r) in quickMoments(DateTime.now()))
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: Center(
-                      child: ActionChip(
-                        label: Text(label),
-                        labelStyle: const TextStyle(color: ink),
-                        backgroundColor: paper,
-                        side: BorderSide.none,
-                        shape: const StadiumBorder(),
-                        onPressed: () => _set(r),
+            child: MouseDrag(
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                children: [
+                  for (final (label, r) in quickMoments(DateTime.now()))
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: Center(
+                        child: ActionChip(
+                          label: Text(label),
+                          labelStyle: const TextStyle(color: ink),
+                          backgroundColor: paper,
+                          side: BorderSide.none,
+                          shape: const StadiumBorder(),
+                          onPressed: () => _set(r),
+                        ),
                       ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
           ),
           Padding(

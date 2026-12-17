@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -23,6 +24,7 @@ import 'package:open_project/posters.dart';
 import 'package:open_project/quote_page.dart';
 import 'package:open_project/sketch_page.dart';
 import 'package:open_project/thoughts.dart';
+import 'package:open_project/vault_io.dart';
 import 'package:open_project/wonders.dart';
 import 'package:open_project/world.dart';
 
@@ -36,14 +38,14 @@ Orb orb(String id, {String title = 'Orb', DateTime? touched}) => Orb(
 
 /// Real file writes never finish under a widget test's fake clock.
 class MemoryStore extends BucketStore {
-  MemoryStore(super.root);
+  MemoryStore(Directory dir) : super(FolderVault(dir));
   @override
   Future<void> write(String json) async {}
 }
 
 /// A phone with slow or full storage.
 class SlowStore extends BucketStore {
-  SlowStore(super.root);
+  SlowStore(Directory dir) : super(FolderVault(dir));
   final List<String> written = [];
   bool full = false;
 
@@ -61,14 +63,14 @@ void main() {
   tearDown(() => dir.deleteSync(recursive: true));
 
   test('orbs survive a restart', () async {
-    final store = BucketStore(dir);
+    final store = BucketStore(FolderVault(dir));
     await store.load();
     store.put(orb('a', title: 'Learn piano'));
     store.put(orb('b'));
     store.finish(store.inBucket.last);
     await store.flushed();
 
-    final again = BucketStore(dir);
+    final again = BucketStore(FolderVault(dir));
     await again.load();
     expect(again.inBucket.single.title, 'Learn piano');
     expect(again.inSky.single.id, 'b');
@@ -76,7 +78,7 @@ void main() {
 
   test('an unreadable file is kept, not overwritten', () async {
     File('${dir.path}/bucket.json').writeAsStringSync('{oops');
-    final store = BucketStore(dir);
+    final store = BucketStore(FolderVault(dir));
     await store.load();
     store.put(orb('a'));
     await store.flushed();
@@ -87,29 +89,29 @@ void main() {
   });
 
   test('a damaged file is brought back from the last good copy', () async {
-    final first = BucketStore(dir);
+    final first = BucketStore(FolderVault(dir));
     await first.load();
     first.put(orb('a', title: 'Learn piano'));
     await first.flushed();
     // Opening it again keeps a copy of what was read.
-    await BucketStore(dir).load();
+    await BucketStore(FolderVault(dir)).load();
     final file = File('${dir.path}/bucket.json');
     file.writeAsStringSync(file.readAsStringSync().substring(0, 40));
 
-    final store = BucketStore(dir);
+    final store = BucketStore(FolderVault(dir));
     await store.load();
     await store.flushed();
     expect(store.recovered, isTrue);
     expect(store.inBucket.single.title, 'Learn piano');
 
-    final again = BucketStore(dir);
+    final again = BucketStore(FolderVault(dir));
     await again.load();
     expect(again.recovered, isFalse);
     expect(again.inBucket.single.title, 'Learn piano');
   });
 
   test('one damaged plan does not take the others with it', () async {
-    final first = BucketStore(dir);
+    final first = BucketStore(FolderVault(dir));
     await first.load();
     first.put(orb('a', title: 'One'));
     first.put(orb('b', title: 'Two'));
@@ -119,7 +121,7 @@ void main() {
     final damaged = file.readAsStringSync().replaceFirst('"Two"', '7');
     file.writeAsStringSync(damaged);
 
-    final store = BucketStore(dir);
+    final store = BucketStore(FolderVault(dir));
     await store.load();
     await store.flushed();
     expect(store.recovered, isTrue);
@@ -147,11 +149,12 @@ void main() {
   test('a full phone loses no files, and saving is tried again', () async {
     final store = SlowStore(dir);
     await store.load();
-    final slot = store.newMediaPath('pdf');
-    File(slot.path).writeAsStringSync('x');
+    final pdf = File('${dir.path}/media/x.pdf')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('x');
     final o = orb('a').copyWith(
-      attachments: [
-        Attachment(kind: AttachmentKind.pdf, name: 'x.pdf', file: slot.file),
+      attachments: const [
+        Attachment(kind: AttachmentKind.pdf, name: 'x.pdf', file: 'x.pdf'),
       ],
     );
     store.put(o);
@@ -159,7 +162,7 @@ void main() {
     store.full = true;
     await store.delete(o);
     expect(store.saveError, isNotNull);
-    expect(File(slot.path).existsSync(), isTrue);
+    expect(pdf.existsSync(), isTrue);
     store
       ..full = false
       ..saveAgain();
@@ -169,18 +172,19 @@ void main() {
   });
 
   test('deleting an orb deletes its files', () async {
-    final store = BucketStore(dir);
+    final store = BucketStore(FolderVault(dir));
     await store.load();
-    final slot = store.newMediaPath('pdf');
-    File(slot.path).writeAsStringSync('x');
+    final pdf = File('${dir.path}/media/x.pdf')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('x');
     final o = orb('a').copyWith(
-      attachments: [
-        Attachment(kind: AttachmentKind.pdf, name: 'x.pdf', file: slot.file),
+      attachments: const [
+        Attachment(kind: AttachmentKind.pdf, name: 'x.pdf', file: 'x.pdf'),
       ],
     );
     store.put(o);
     await store.delete(o);
-    expect(File(slot.path).existsSync(), isFalse);
+    expect(pdf.existsSync(), isFalse);
   });
 
   test('neglected orbs dim but never disappear', () {
@@ -195,7 +199,8 @@ void main() {
       final world = BucketWorld()
         ..layout(const Size(400, 850))
         ..sync([for (var i = 0; i < count; i++) orb('$i')], []);
-      for (var i = 0; i < 900; i++) {
+      // What a hard tilt spills, the robot needs some time to bring back.
+      for (var i = 0; i < 3000; i++) {
         if (i == 400) world.toss('0');
         if (i == 500) world.gravity = const Offset(1, 0.45);
         if (i == 700) world.gravity = const Offset(0, 1);
@@ -226,8 +231,10 @@ void main() {
       expect(b.pos.dx, inInclusiveRange(0, 400));
     }
     world.gravity = const Offset(0, 1);
-    run(400);
+    // Those that come down beside it are brought back by the robot.
+    run(3600);
     for (final b in world.bodies) {
+      expect(b.out, isFalse);
       expect(b.pos.dy, inInclusiveRange(world.top - b.r, world.bottom));
     }
   });
@@ -284,7 +291,7 @@ void main() {
   });
 
   test('quotes and alarms survive a restart', () async {
-    final store = BucketStore(dir);
+    final store = BucketStore(FolderVault(dir));
     await store.load();
     store.put(
       orb('a').copyWith(
@@ -295,7 +302,7 @@ void main() {
       ),
     );
     await store.flushed();
-    final again = BucketStore(dir);
+    final again = BucketStore(FolderVault(dir));
     await again.load();
     final o = again.inBucket.single;
     expect(o.quotes, ['Go']);
@@ -381,6 +388,90 @@ void main() {
     await tester.tap(find.text('Undo'));
     await run(10);
     expect(store.inBucket, hasLength(1));
+  });
+
+  testWidgets('a laptop tilts, turns and leaves with mouse and keys', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1366, 650);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final store = MemoryStore(dir)..put(orb('a', title: 'See the sea'));
+    await tester.pumpWidget(BucketApp(store: store, useSensors: false));
+    Future<void> run(int frames) async {
+      for (var i = 0; i < frames; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+    }
+
+    await run(200);
+    final world = tester.widget<BucketView>(find.byType(BucketView)).world;
+    Offset ball() => world.toScreen(world.bodies.single.pos);
+
+    // The right button must never send a plan to the sky.
+    final right = await tester.startGesture(
+      ball(),
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryButton,
+    );
+    await run(90);
+    await right.up();
+    expect(store.inBucket, hasLength(1));
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowRight);
+    await run(40);
+    expect(world.gravity.dx, greaterThan(0.6));
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowRight);
+    await run(60);
+    expect(world.gravity.dx, closeTo(0, 0.05));
+
+    // Pulled by its glass, away from the ball.
+    final glass = Offset(
+      ball().dx > world.cx ? world.cx - 70 : world.cx + 70,
+      world.top + 45,
+    );
+    Future<double> pull() async {
+      final hand = await tester.startGesture(
+        glass,
+        kind: PointerDeviceKind.mouse,
+      );
+      await hand.moveBy(const Offset(-40, 0));
+      await hand.moveBy(const Offset(-80, 0));
+      await run(40);
+      final side = world.gravity.dx;
+      await hand.up();
+      await run(60);
+      return side;
+    }
+
+    expect(await pull(), lessThan(-0.6));
+    expect(world.gravity.dy, closeTo(1, 0.05));
+    // Once a motion sensor speaks, only real tilting counts.
+    world.pull = null;
+    expect(await pull(), closeTo(0, 0.05));
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowLeft);
+    await run(40);
+    expect(world.gravity.dx, closeTo(0, 0.05));
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowLeft);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyL);
+    await run(40);
+    expect(find.byType(ListPage), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await run(40);
+    expect(find.byType(ListPage), findsNothing);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyS);
+    await run(40);
+    await tester.drag(find.byType(SketchPage), const Offset(90, 40));
+    await run(2);
+    // A drawing is not thrown away without asking.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await run(40);
+    expect(find.text('Leave this sketch?'), findsOneWidget);
+    await tester.tap(find.text('Leave'));
+    await run(40);
+    expect(find.byType(SketchPage), findsNothing);
   });
 
   test('one-tap alarms are always still to come', () {

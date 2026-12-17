@@ -4,10 +4,13 @@ import 'package:flutter/widgets.dart';
 
 import 'ambience.dart';
 import 'model.dart';
+import 'robot.dart';
 
 class Body {
   Body(this.orb, this.pos, this.r);
   Orb orb;
+
+  /// In the bucket's own frame, or on the screen when it is [out].
   Offset pos;
   Offset vel = Offset.zero;
   double r;
@@ -18,6 +21,36 @@ class Body {
 
   /// Keeps blinks and breathing out of step with the other balls.
   final double seed = Random().nextDouble() * 10;
+
+  /// Fallen beside the bucket, where only the ground holds it.
+  bool out = false;
+
+  /// Has been above the rim, so it may come down on either side.
+  bool over = true;
+
+  /// On its way in: nothing can make it miss the bucket.
+  bool arriving = true;
+
+  /// Thrown by the robot, who never misses.
+  bool aimed = false;
+
+  /// In the hands of the robot, which moves it.
+  bool held = false;
+
+  /// Inside the cannon.
+  bool hidden = false;
+
+  /// Drawn smaller while it is sucked into the cannon.
+  double size = 1;
+
+  /// How far it has rolled, as an angle.
+  double spin = 0;
+
+  /// When a finger last let go of it, in world time.
+  double thrownAt = -100;
+
+  /// Lying outside, for anybody to pick up.
+  bool get lost => out && !held && !aimed;
 }
 
 /// A finished orb on its way from the bucket to its place in the sky.
@@ -42,7 +75,9 @@ class Meteor {
 
 /// Circle physics inside a bucket shaped like an upside-down cut cone.
 class BucketWorld extends ChangeNotifier {
-  BucketWorld({Ambience? ambience}) : ambience = ambience ?? Ambience();
+  BucketWorld({Ambience? ambience, Random? random})
+    : ambience = ambience ?? Ambience(),
+      _random = random ?? Random();
 
   final Ambience ambience;
 
@@ -56,12 +91,12 @@ class BucketWorld extends ChangeNotifier {
   Size size = Size.zero;
   final List<Body> bodies = [];
 
-  /// The same balls from left to right, so only neighbours are compared.
+  /// The balls in the bucket from left to right, so only neighbours are
+  /// compared.
   final List<Body> _inOrder = [];
   double _widest = 0;
 
-  /// The bucket's sides and floor, then the edges of the screen: a point on
-  /// each, and the way it pushes.
+  /// The bucket's sides and floor: a point on each, and the way it pushes.
   List<(Offset, Offset)> _walls = const [];
   final List<Flight> flights = [];
   List<Orb> stars = const [];
@@ -72,6 +107,10 @@ class BucketWorld extends ChangeNotifier {
   /// Gravity direction, 1 = normal. Updated by the phone's tilt.
   Offset gravity = const Offset(0, 1);
   double time = 0;
+
+  /// Where a mouse or the arrow keys want "down" to be. A computer cannot feel
+  /// how it is held, so this takes the place of the tilt.
+  Offset? pull;
 
   /// Faces turn to stay upright in the real world.
   double faceAngle = 0;
@@ -85,24 +124,47 @@ class BucketWorld extends ChangeNotifier {
   /// Orb picked by a shake.
   String? chosenId;
 
-  final _random = Random();
+  final Random _random;
   static const _step = 1 / 120;
+
+  /// Brings back whatever leaves the bucket, and has opinions about it.
+  late final robot = Robot(this, _random);
+
+  /// How much of the opening is under the net, from the left side on.
+  double net = 0;
+
+  /// The balls outside, kept in order like [_inOrder].
+  final List<Body> _outside = [];
   double _left = 0;
 
   double get cx => size.width / 2;
-  double get top => size.height * 0.46;
 
-  /// Above the buttons, and above the phone's own navigation bar.
-  double get bottom =>
-      (size.height - _inset - 174).clamp(size.height * 0.72, size.height * 0.8);
+  /// Higher up in a wide window, so a low one still holds a deep bucket.
+  double get top =>
+      size.height *
+      (0.46 - 0.15 * (size.width / size.height - 1).clamp(0.0, 0.4));
+
+  /// Above the buttons, and above the phone's own navigation bar. A wide bucket
+  /// has a deeper foot.
+  double get bottom => (size.height - _inset - 184 - max(0, topHalf - 170) / 4)
+      .clamp(size.height * 0.72, size.height * 0.8);
   double _inset = 0;
-  double get topHalf => min(size.width * 0.40, 230);
+  double get topHalf => min(size.width * 0.40, min(size.height * 0.235, 300));
   double get bottomHalf => topHalf * 0.68;
 
   Offset get _foot => Offset(cx, bottom + 26);
 
+  /// Where fallen balls lie and the robot walks, just before the bucket.
+  double get ground => bottom + 32 + topHalf * 0.132;
+
+  /// Held more or less the right way up.
+  bool get isUpright => gravity.dy > 0.25 && gravity.dx.abs() < 0.8;
+
   Offset toScreen(Offset p) => _turn(p - _foot, lean) + _foot + shift;
   Offset toBucket(Offset p) => _turn(p - _foot - shift, -lean) + _foot;
+
+  /// Where a ball is on the screen.
+  Offset placeOf(Body b) => b.out ? b.pos : toScreen(b.pos);
 
   static Offset _turn(Offset p, double a) =>
       Offset(p.dx * cos(a) - p.dy * sin(a), p.dx * sin(a) + p.dy * cos(a));
@@ -140,9 +202,10 @@ class BucketWorld extends ChangeNotifier {
       }
       final star = done[b.orb.id];
       if (star != null) {
-        flights.add(Flight(star, toScreen(b.pos), b.r));
+        flights.add(Flight(star, placeOf(b), b.r));
         // The sky celebrates when it arrives.
         shower(9, after: 0.9);
+        robot.finished(star);
       }
       if (identical(dragged, b)) dragged = null;
       return true;
@@ -153,11 +216,11 @@ class BucketWorld extends ChangeNotifier {
     for (final o in inBucket) {
       if (known.contains(o.id)) continue;
       final x = cx + (_random.nextDouble() - 0.5) * topHalf;
-      bodies.add(Body(o, Offset(x, -50.0 - 70 * drop++), 30));
+      final b = Body(o, Offset(x, -50.0 - 70 * drop++), 30);
+      bodies.add(b);
+      robot.arrived(b);
     }
-    _inOrder
-      ..clear()
-      ..addAll(bodies);
+    _group();
     stars = inSky;
     _resize();
     notifyListeners();
@@ -172,9 +235,6 @@ class BucketWorld extends ChangeNotifier {
       (Offset(cx - topHalf, top), Offset(d.dy, -d.dx)),
       (Offset(cx + topHalf, top), Offset(-d.dy, -d.dx)),
       (Offset(cx, bottom), const Offset(0, -1)),
-      // Held upside down, balls leave the bucket but never the screen.
-      (const Offset(2, 0), const Offset(1, 0)),
-      (Offset(size.width - 2, 0), const Offset(-1, 0)),
     ];
     if (bodies.isEmpty) return;
     final area = (topHalf + bottomHalf) * (bottom - top);
@@ -190,8 +250,12 @@ class BucketWorld extends ChangeNotifier {
     Body? best;
     var bestDistance = double.infinity;
     for (final b in bodies) {
-      final d = (b.pos - p).distance;
-      if (d < max(b.r, 24) && d < bestDistance) {
+      if (b.hidden) continue;
+      // Those outside lie in front of the glass, so they come first.
+      if (best != null && best.out && !b.out) continue;
+      final d = (b.pos - (b.out ? screen : p)).distance;
+      if (d < max(b.r, 24) &&
+          (d < bestDistance || (b.out && best != null && !best.out))) {
         best = b;
         bestDistance = d;
       }
@@ -252,6 +316,9 @@ class BucketWorld extends ChangeNotifier {
     chosenId = id;
     jolt(Offset((_random.nextDouble() - 0.5) * 300, -430));
     for (final b in bodies) {
+      if (b.out) continue;
+      // Only a game: every one of them falls back in.
+      b.arriving = true;
       b.vel += b.orb.id == id
           ? Offset((cx - b.pos.dx) * 1.5, -950)
           : Offset((_random.nextDouble() - 0.5) * 500, -280);
@@ -262,6 +329,9 @@ class BucketWorld extends ChangeNotifier {
     if (size == Size.zero) return;
     final frame = min(dt, 1 / 30);
     time += frame;
+    if (pull case final pull?) {
+      gravity = Offset.lerp(gravity, pull, min(1, frame * 7))!;
+    }
     ambience.tick(frame, gravity);
     if (gravity.distance > 0.3) {
       final target = atan2(-gravity.dx, gravity.dy);
@@ -295,7 +365,152 @@ class BucketWorld extends ChangeNotifier {
       f.t += frame / 1.3;
     }
     flights.removeWhere((f) => f.t >= 1);
+    robot.tick(frame);
     notifyListeners();
+  }
+
+  void grab(Body b) {
+    b
+      ..held = false
+      ..aimed = false
+      ..arriving = false
+      ..size = 1;
+    dragged = b;
+    robot.grabbed(b);
+  }
+
+  void letGo() {
+    final b = dragged;
+    if (b == null) return;
+    dragged = null;
+    b.thrownAt = time;
+    robot.released(b);
+  }
+
+  void _group() {
+    _inOrder.clear();
+    _outside.clear();
+    for (final b in bodies) {
+      (b.out ? _outside : _inOrder).add(b);
+    }
+  }
+
+  /// A ball changes between the bucket's frame and the screen's.
+  void _move(Body b, {required bool out}) {
+    if (out) {
+      b
+        ..pos = toScreen(b.pos)
+        ..vel = _turn(b.vel, lean) + _shiftSpeed;
+    } else {
+      b
+        ..pos = toBucket(b.pos)
+        ..vel = _turn(b.vel - _shiftSpeed, -lean)
+        ..spin = 0
+        ..over = true;
+    }
+    b.out = out;
+    _group();
+  }
+
+  /// Past this far from the middle, a ball comes down in front of the bucket.
+  /// Beside it, a phone has no room for one.
+  double _lip(double r) => min(topHalf, size.width / 2 - r - 8);
+
+  void _cross(Body b) {
+    if (b.out) {
+      if (toBucket(b.pos).dy < top - b.r) _move(b, out: false);
+      return;
+    }
+    // Under or on a net, a ball stays on its side of it.
+    final netted = _isNetted(b.pos.dx);
+    if (b.over &&
+        !b.arriving &&
+        b.vel.dy > 0 &&
+        b.pos.dy > top - b.r &&
+        (b.pos.dx - cx).abs() > _lip(b.r)) {
+      _move(b, out: true);
+    } else if (b.pos.dy < top - b.r * 0.2) {
+      if (!netted && !b.over) {
+        b.over = true;
+        // Only knocked up by another ball, it falls back in.
+        b.arriving =
+            isUpright && !identical(b, dragged) && time - b.thrownAt > 3;
+      }
+    } else if (b.pos.dy > top && !(netted && b.over)) {
+      b
+        ..over = false
+        ..aimed = false;
+      if (b.pos.dy > top + b.r) b.arriving = false;
+    }
+  }
+
+  static const _weight = 1500.0;
+
+  /// Sends a ball from [from] in an arc that ends in the bucket.
+  void lob(Body b, Offset from, {double extra = 0}) {
+    final to = toScreen(Offset(cx, top));
+    final peak = min(
+      from.dy,
+      max(size.height * 0.04 + b.r, to.dy - b.r * 1.5 - 46 - extra),
+    );
+    final up = sqrt(2 * (from.dy - peak) / _weight);
+    final down = sqrt(2 * max(1, to.dy - peak) / _weight);
+    b
+      ..pos = from
+      ..held = false
+      ..hidden = false
+      ..size = 1
+      ..aimed = true
+      ..arriving = true
+      ..vel = Offset((to.dx - from.dx) / (up + down), -_weight * up);
+    if (!b.out) {
+      b.out = true;
+      _group();
+    }
+  }
+
+  /// Where a ball that was just let go will touch the ground, and when. Null
+  /// if it stays in the bucket.
+  ({double x, double after})? landing(Body b) {
+    var p = placeOf(b);
+    var v = b.vel;
+    var isOut = b.out;
+    final centre = toScreen(Offset(cx, top));
+    final pull = Offset(gravity.dx * 0.7, gravity.dy) * _weight;
+    for (var t = 0.0; t < 3; t += _step) {
+      v = (v + pull * _step) * 0.997;
+      p += v * _step;
+      if (p.dx < b.r || p.dx > size.width - b.r) {
+        p = Offset(p.dx.clamp(b.r, size.width - b.r), p.dy);
+        v = Offset(isOut ? -v.dx * 0.4 : 0, v.dy);
+      }
+      if (!isOut && p.dy > centre.dy - b.r && v.dy > 0) {
+        if ((p.dx - centre.dx).abs() < _lip(b.r)) return null;
+        isOut = true;
+      }
+      if (isOut && p.dy < centre.dy - b.r) isOut = false;
+      if (isOut && p.dy > ground - b.r) return (x: p.dx, after: t);
+    }
+    return null;
+  }
+
+  /// The net hangs through a little in the middle.
+  double netAt(double x) {
+    final across = ((x - cx) / topHalf).clamp(-1.0, 1.0);
+    return top + 15 * (1 - across * across);
+  }
+
+  bool _isNetted(double x) =>
+      net > 0 &&
+      x < cx - topHalf + net * topHalf * 2 &&
+      (x - cx).abs() < topHalf;
+
+  /// Balls waiting on the net to be let in.
+  Iterable<Body> get onNet sync* {
+    if (net <= 0) return;
+    for (final b in bodies) {
+      if (!b.out && b.over && b.pos.dy > top - b.r * 4) yield b;
+    }
   }
 
   /// A springy slide and lean, and a hop that lands. Returns its acceleration.
@@ -303,12 +518,13 @@ class BucketWorld extends ChangeNotifier {
     // A cyclone shoves the bucket around as well.
     final storm = ambience.blow * 0.5 * sin(time * 3.7) * sin(time * 1.3);
     final side = (gravity.dx + storm).clamp(-1.0, 1.0);
-    final ax = (side * size.width * 0.07 - shift.dx) * 70 - _shiftSpeed.dx * 5;
+    final room = min(size.width, 640);
+    final ax = (side * room * 0.07 - shift.dx) * 70 - _shiftSpeed.dx * 5;
     final flying = shift.dy < 0 || _shiftSpeed.dy < 0;
     final ay = flying ? 1900.0 : 0.0;
     _shiftSpeed += Offset(ax, ay) * _step;
     shift += _shiftSpeed * _step;
-    final reach = size.width * 0.11;
+    final reach = room * 0.11;
     if (shift.dx.abs() > reach) {
       shift = Offset(shift.dx.clamp(-reach, reach), shift.dy);
       _shiftSpeed = Offset(-_shiftSpeed.dx * 0.4, _shiftSpeed.dy);
@@ -334,44 +550,68 @@ class BucketWorld extends ChangeNotifier {
     // Inside a moving bucket, everything is thrown the other way.
     // Sideways pull is softened, so it takes a real tilt to spill them.
     final side = gravity.dy > 0.3 ? 0.7 : 1.0;
-    final pull =
-        Offset(gravity.dx * side, gravity.dy) * 1500 - _moveBucket() * 0.45;
+    final outside = Offset(gravity.dx * side, gravity.dy) * _weight;
+    final pull = outside - _moveBucket() * 0.45;
     for (final b in bodies) {
+      if (b.held) continue;
       if (identical(b, dragged)) {
-        b.vel = (dragTarget - b.pos) * 14;
+        final to = b.out ? dragTarget : toBucket(dragTarget);
+        final speed = (to - b.pos) * 14;
+        b.vel = speed * min(1, 3200 / max(1, speed.distance));
+      } else if (b.aimed) {
+        b.vel += const Offset(0, _weight * _step);
       } else {
-        b.vel = (b.vel + pull * _step) * 0.997;
+        b.vel = (b.vel + (b.out ? outside : pull) * _step) * 0.997;
       }
       b.pos += b.vel * _step;
+      _cross(b);
     }
     for (var pass = 0; pass < 5; pass++) {
-      _sort();
-      for (var i = 0; i < _inOrder.length; i++) {
-        final a = _inOrder[i];
-        final reach = a.r + _widest + 1;
-        for (var j = i + 1; j < _inOrder.length; j++) {
-          final b = _inOrder[j];
-          if (b.pos.dx - a.pos.dx > reach) break;
-          if ((b.pos.dy - a.pos.dy).abs() < reach) _collide(a, b);
-        }
-      }
+      _bump(_inOrder);
+      _bump(_outside);
       for (final b in bodies) {
-        _contain(b);
+        if (!b.held) _contain(b);
+      }
+    }
+    for (final b in _outside) {
+      if (b.held) continue;
+      final rolling = b.pos.dy > ground - b.r - 3;
+      b.spin += b.vel.dx * _step / b.r;
+      // Comes to rest with its face up.
+      if (rolling && b.vel.dx.abs() < 60) {
+        b.spin = (b.spin + pi) % (2 * pi) - pi;
+        b.spin *= 0.97;
+      }
+    }
+  }
+
+  void _bump(List<Body> balls) {
+    if (balls.length < 2) return;
+    _sort(balls);
+    for (var i = 0; i < balls.length; i++) {
+      final a = balls[i];
+      if (a.aimed || a.held) continue;
+      final reach = a.r + _widest + 1;
+      for (var j = i + 1; j < balls.length; j++) {
+        final b = balls[j];
+        if (b.pos.dx - a.pos.dx > reach) break;
+        if (b.aimed || b.held) continue;
+        if ((b.pos.dy - a.pos.dy).abs() < reach) _collide(a, b);
       }
     }
   }
 
   /// Nearly sorted already, since balls hardly move between two steps.
-  void _sort() {
-    for (var i = 1; i < _inOrder.length; i++) {
-      final b = _inOrder[i];
+  static void _sort(List<Body> balls) {
+    for (var i = 1; i < balls.length; i++) {
+      final b = balls[i];
       final x = b.pos.dx;
       var j = i - 1;
-      while (j >= 0 && _inOrder[j].pos.dx > x) {
-        _inOrder[j + 1] = _inOrder[j];
+      while (j >= 0 && balls[j].pos.dx > x) {
+        balls[j + 1] = balls[j];
         j--;
       }
-      _inOrder[j + 1] = b;
+      balls[j + 1] = b;
     }
   }
 
@@ -397,12 +637,59 @@ class BucketWorld extends ChangeNotifier {
   }
 
   void _contain(Body b) {
-    for (final (point, normal) in _walls) {
-      _plane(b, point, normal);
+    if (b.out) {
+      if (b.aimed) return;
+      _plane(b, Offset(0, ground), const Offset(0, -1));
+      _edges(b);
+    } else {
+      final above = b.pos.dy < top;
+      if (!above || (b.arriving && !b.aimed)) {
+        for (final (point, normal) in _walls) {
+          _plane(b, point, normal);
+        }
+      } else if (!b.aimed && !identical(b, dragged)) {
+        _rim(b, -1);
+        _rim(b, 1);
+      }
+      _edges(b);
+      if (_isNetted(b.pos.dx)) _onNet(b);
     }
     // Only a ceiling for balls going up; new ones fall in through it.
-    if (b.vel.dy < 0 || gravity.dy < 0) {
+    if (!b.aimed && (b.vel.dy < 0 || gravity.dy < 0)) {
       _plane(b, Offset(cx, size.height * 0.1), const Offset(0, 1));
+    }
+  }
+
+  /// Held upside down, balls leave the bucket but never the screen.
+  void _edges(Body b) {
+    final x = b.pos.dx;
+    _plane(b, const Offset(2, 0), const Offset(1, 0));
+    _plane(b, Offset(size.width - 2, 0), const Offset(-1, 0));
+    // A throw drops down at the edge, and does not bounce back in.
+    if (x != b.pos.dx && !b.out && b.over && !b.arriving) {
+      b.vel = Offset(0, b.vel.dy);
+    }
+  }
+
+  /// The edge of the bucket: a ball can bounce off it, in or out.
+  void _rim(Body b, int side) {
+    final d = b.pos - Offset(cx + side * topHalf, top);
+    final far = d.distance;
+    if (far >= b.r || far < 0.001) return;
+    _plane(b, Offset(cx + side * topHalf, top), d / far);
+  }
+
+  /// Pushed up from below, the net gives a little. From above it is a bed.
+  void _onNet(Body b) {
+    final y = netAt(b.pos.dx);
+    if (b.over) {
+      b.aimed = false;
+      final slope = -30 * (b.pos.dx - cx) / (topHalf * topHalf);
+      final n = Offset(slope, -1);
+      _plane(b, Offset(b.pos.dx, y + 4), n / n.distance);
+    } else {
+      final give = identical(b, dragged) ? 30.0 : 8.0;
+      _plane(b, Offset(b.pos.dx, y - give), const Offset(0, 1));
     }
   }
 

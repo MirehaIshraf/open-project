@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -109,6 +108,8 @@ class Notifier {
       >();
 
   Future<void> start() async {
+    // A browser cannot ring once it is closed: that is the phone's part.
+    if (kIsWeb) return;
     try {
       tz_data.initializeTimeZones();
       await _plugin.initialize(
@@ -156,6 +157,11 @@ class Notifier {
 
   /// Asks for what [orb] needs. Returns a warning when something is missing.
   Future<String?> askFor(Orb orb) async {
+    if (kIsWeb) {
+      return orb.reminder == null
+          ? null
+          : 'Kept. Alarms only ring in the phone app, not in a browser.';
+    }
     final android = _android;
     if (!_ready || android == null) return null;
     if (orb.reminder == null && orb.quotes.isEmpty) return null;
@@ -288,15 +294,12 @@ class Notifier {
   /// Posters are drawn once per design and kept as files for Android.
   Future<String?> _posterFile(PosterArt art) async {
     try {
-      final file = File('${store.root.path}/posters/v1-${art.name}.png');
-      if (!await file.exists()) {
-        await file.parent.create(recursive: true);
+      final name = 'posters/v1-${art.name}.png';
+      if (!await store.vault.has(name)) {
         final bytes = await renderPoster(art, const Size(900, 450));
-        final tmp = File('${file.path}.tmp');
-        await tmp.writeAsBytes(bytes, flush: true);
-        await tmp.rename(file.path);
+        await store.vault.write(name, bytes);
       }
-      return file.path;
+      return store.vault.pathOf(name);
     } catch (e) {
       debugPrint('No poster for the notification: $e');
       return null;

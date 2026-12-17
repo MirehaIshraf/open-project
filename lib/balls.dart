@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import 'faces.dart';
 import 'glow.dart';
+import 'laptop.dart';
 import 'model.dart';
 import 'posters.dart';
 import 'world.dart';
@@ -21,6 +22,7 @@ typedef _Look = ({
   bool blush,
   Mood mood,
   bool blink,
+  int letters,
 });
 
 class _Print {
@@ -39,6 +41,7 @@ class Balls {
   final Map<String, _Print> _prints = {};
   final Map<String, (String, double, TextPainter)> _labels = {};
   final Set<String> _printing = {};
+  int _letters = 0;
   bool _cannotPrint = false;
   bool _disposed = false;
 
@@ -58,6 +61,15 @@ class Balls {
     });
   }
 
+  /// A font arrived late, as they do in a browser. Every name is written anew.
+  void rewrite() {
+    _letters++;
+    for (final label in _labels.values) {
+      label.$3.dispose();
+    }
+    _labels.clear();
+  }
+
   void dispose() {
     _disposed = true;
     keep(const {});
@@ -72,7 +84,8 @@ class Balls {
 
   void paint(
     Canvas canvas,
-    BucketWorld w, {
+    BucketWorld w,
+    List<Body> bodies, {
     required double pixelRatio,
     required ui.Image? Function(Orb) photoOf,
     required ({String? id, double progress}) hold,
@@ -91,9 +104,9 @@ class Balls {
       0.2 + 0.8 * glowOf(o),
     )!;
     double radiusOf(Body b) =>
-        b.r * (1 + 0.12 * chargeOf(b.orb) + 0.07 * beatOf(b.orb));
+        b.r * b.size * (1 + 0.12 * chargeOf(b.orb) + 0.07 * beatOf(b.orb));
 
-    for (final b in w.bodies) {
+    for (final b in bodies) {
       final chosen = w.chosenId == b.orb.id;
       final color = colorOf(b.orb);
       final r = radiusOf(b);
@@ -105,16 +118,40 @@ class Balls {
         (0.3 + 0.3 * beat) * glowOf(b.orb),
         ring: true,
       );
-      if (b.vel.dy > 420 && b.pos.dy < w.top) _tail(canvas, b, r, color);
+      final isFalling = b.vel.dy > 420 && b.pos.dy < w.top;
+      if (!b.held && (isFalling || b.out && b.vel.distance > 640)) {
+        _tail(canvas, b, r, color);
+      }
+      if (b.out) {
+        // The lower it is, the darker its shadow on the ground.
+        final high = max(0.0, w.ground - b.pos.dy - r);
+        final wide = r * (1.7 - min(1.0, high / 260));
+        canvas.drawOval(
+          Rect.fromCenter(
+            center: Offset(b.pos.dx, w.ground + 1),
+            width: wide,
+            height: wide * 0.2,
+          ),
+          Paint()
+            ..color = const Color(
+              0xFF140C22,
+            ).withValues(alpha: 0.4 / (1 + high * 0.02)),
+        );
+      }
     }
     _halos.draw(canvas);
 
-    for (final b in w.bodies) {
+    for (final b in bodies) {
       final orb = b.orb;
       final charge = chargeOf(orb);
       final glow = glowOf(orb);
       final photo = photoOf(orb);
+      // Lying outside is great fun. Flying back less so.
       final mood = charge > 0 || identical(w.dragged, b)
+          ? Mood.held
+          : b.out && (b.held || b.aimed)
+          ? Mood.wild
+          : b.lost && b.vel.distance < 300
           ? Mood.held
           : w.gravity.dy < -0.2 || b.vel.distance > 520
           ? Mood.wild
@@ -134,6 +171,7 @@ class Balls {
             photo == null &&
             mood == Mood.calm &&
             (w.time + b.seed) % 4.3 < 0.13,
+        letters: _letters,
       );
       _ball(canvas, w, b, look, radiusOf(b), pixelRatio);
       if (charge > 0) _charge(canvas, b.pos, radiusOf(b), charge);
@@ -185,7 +223,7 @@ class Balls {
       canvas.rotate(-a);
     }
     canvas.save();
-    canvas.rotate(w.faceAngle - w.lean);
+    canvas.rotate(w.faceAngle + (b.out ? b.spin : -w.lean));
     final print = _printFor(b, look, pixelRatio);
     if (print == null) {
       _paintLook(canvas, b, look, r);
@@ -339,6 +377,7 @@ class Balls {
         text: b.orb.title,
         style: TextStyle(
           fontFamily: 'Roboto',
+          fontFamilyFallback: fallbackFonts,
           fontSize: b.r * 0.29,
           height: 1.05,
           fontWeight: FontWeight.w700,
@@ -368,13 +407,20 @@ class Balls {
     );
   }
 
-  /// Looks at the ball being dragged, or else drifts around.
+  /// Looks at the ball being dragged, or at the robot at work, or else drifts
+  /// around.
   Offset _gaze(BucketWorld w, Body b) {
-    final target = w.dragged;
+    final robot = w.robot;
+    final dragged = w.dragged;
+    final target = dragged != null && dragged != b
+        ? w.placeOf(dragged)
+        : robot.isFree
+        ? null
+        : robot.plane ?? robot.feet - const Offset(0, 60);
     if (target != null) {
-      final d = target.pos - b.pos;
+      final d = target - w.placeOf(b);
       if (d.distance > 1) {
-        final a = d.direction - w.faceAngle;
+        final a = d.direction - w.faceAngle - (b.out ? b.spin : 0);
         return Offset(cos(a), sin(a));
       }
     }
